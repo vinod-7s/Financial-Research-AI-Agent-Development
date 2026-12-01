@@ -19,9 +19,6 @@ export const api = {
   // Health
   health: () => req("/api/health"),
 
-  // Auth
-  me: () => req("/api/v1/auth/me"),
-
   // Stocks (Weeks 1-4)
   quote: (symbol: string) => req(`/api/v1/stocks/quote/${encodeURIComponent(symbol)}`),
   historical: (symbol: string, period = "3mo", interval = "1d") =>

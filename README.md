@@ -56,6 +56,7 @@ existing Railway configuration can be used to deploy it.
    origin, for example `https://your-api.up.railway.app` (no trailing slash),
    then trigger a new deploy.
 
-The current sign-in flow relies on Replit Auth headers and will not authenticate
-users on Netlify. Choose and configure a production authentication provider
-before exposing personal portfolios or broker credentials.
+The API defaults to `PUBLIC_DEMO_MODE=true`. In this no-login mode, market
+research and calculators remain available, while personal and broker data
+endpoints are disabled. Set `PUBLIC_DEMO_MODE=true` explicitly in Railway for
+the public deployment.

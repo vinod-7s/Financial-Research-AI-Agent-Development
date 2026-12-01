@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from fastapi import FastAPI, HTTPException, Query, Body, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, validator
 
 # ── logging ──────────────────────────────────────────────────────────────────
@@ -47,6 +48,32 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_public_demo_setting = os.getenv("PUBLIC_DEMO_MODE", "true").strip().lower()
+if _public_demo_setting not in {"true", "false"}:
+    raise ValueError("PUBLIC_DEMO_MODE must be 'true' or 'false'.")
+PUBLIC_DEMO_MODE = _public_demo_setting == "true"
+_PRIVATE_DATA_PATHS = (
+    "/api/v1/watchlist",
+    "/api/v1/portfolio",
+    "/api/v1/brokers",
+    "/api/v1/expenses",
+    "/api/v1/budget",
+    "/api/v1/monitoring/summary",
+)
+
+@app.middleware("http")
+async def block_private_data_in_public_demo(request: Request, call_next):
+    path = request.url.path
+    if PUBLIC_DEMO_MODE and any(
+        path == prefix or path.startswith(f"{prefix}/")
+        for prefix in _PRIVATE_DATA_PATHS
+    ):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Personal data features are disabled in public demo mode."},
+        )
+    return await call_next(request)
 
 # ── Simple in-memory cache (Week 1-2: caching / rate-limit awareness) ─────────
 _cache: Dict[str, Any] = {}
@@ -135,10 +162,8 @@ def init_db():
 
 
 # ── Per-user identity ────────────────────────────────────────────────────────
-# Reads the Replit-Auth-injected header on the published `.replit.app` site.
-# In dev (no header present) returns the synthetic 'dev' user so local work
-# isn't blocked. This means each Gmail-signed-in user gets their own data slice
-# in production while the developer sees a private 'dev' workspace locally.
+# Uses Replit's injected user header when available. Unauthenticated requests
+# resolve to the demo identity, while public demo mode blocks its private-data APIs.
 def current_user_id(request: Request) -> str:
     uid = request.headers.get("x-replit-user-id", "").strip()
     return uid or "dev"

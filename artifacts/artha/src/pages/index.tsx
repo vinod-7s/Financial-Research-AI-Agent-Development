@@ -313,14 +313,12 @@ export default function Dashboard() {
   const [indices, setIndices] = useState<any[]>([]);
   const [topStocks, setTopStocks] = useState<any[]>([]);
   const [marketStatus, setMarketStatus] = useState<any>(null);
-  const [monitoring, setMonitoring] = useState<any>(null);
   const [dataAvailable, setDataAvailable] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [openIdx, setOpenIdx] = useState<{ label: string; symbol: string } | null>(null);
 
   useEffect(() => {
     api.marketStatus().then(setMarketStatus).catch(() => {});
-    api.monitoring().then(setMonitoring).catch(() => {});
     Promise.all(INDICES.map(i => api.quote(i.symbol).catch(() => null)))
       .then(results => setIndices(results.map((r, i) => ({ label: INDICES[i].label, data: r }))));
     Promise.all(QUICK_STOCKS.map(s => api.quote(s).catch(() => null)))
@@ -374,22 +372,6 @@ export default function Dashboard() {
           );
         })}
       </div>
-
-      {monitoring && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 22 }}>
-          {[
-            { label: "Watchlist Entries",  val: monitoring.database.watchlist_entries },
-            { label: "Portfolio Holdings", val: monitoring.database.portfolio_entries },
-            { label: "Transactions",       val: monitoring.database.transactions },
-            { label: "Cached Quotes",      val: monitoring.cache.live_entries },
-          ].map(item => (
-            <div key={item.label} className="card" style={{ padding: "14px 16px" }}>
-              <div className="metric-label">{item.label}</div>
-              <div style={{ fontSize: "1.6rem", fontWeight: 700, color: "var(--gold)", marginTop: 4 }}>{item.val}</div>
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Two-column layout: Top Stocks + News Feed */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 22, alignItems: "start" }}>

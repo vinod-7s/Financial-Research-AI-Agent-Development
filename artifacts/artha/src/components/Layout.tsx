@@ -1,4 +1,4 @@
-import React, { ReactNode, useState, useEffect, useRef } from "react";
+import { type ReactNode, useState, useEffect } from "react";
 import { Link, useLocation } from "wouter";
 import { api } from "@/utils/api";
 
@@ -10,12 +10,9 @@ const NAV = [
   { href: "/bonds",               icon: "🏦", label: "Bonds" },
   { href: "/economic-indicators", icon: "🌐", label: "Economic Data" },
   { href: "/compare",             icon: "⚖️",  label: "Compare" },
-  { href: "/portfolio",           icon: "💼", label: "Portfolio" },
-  { href: "/watchlist",           icon: "👁️",  label: "Watchlist" },
   { href: "/sectors",             icon: "🏭", label: "Sectors" },
   { href: "/calculators",         icon: "🧮", label: "Calculators" },
   { href: "/wellness",            icon: "💯", label: "Wellness" },
-  { href: "/brokers",             icon: "🏢", label: "My Brokers" },
   { href: "/chat",                icon: "🤖", label: "AI Assistant" },
 ];
 
@@ -23,48 +20,10 @@ export default function Layout({ children, title }: { children: ReactNode; title
   const [location] = useLocation();
   const [marketStatus, setMarketStatus] = useState<any>(null);
   const [sideOpen, setSideOpen] = useState(false);
-  const [user, setUser] = useState<any>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     api.marketStatus().then(setMarketStatus).catch(() => {});
-    api.me()
-      .then(setUser)
-      .catch(() => setUser({ id: "dev", name: "Developer" }));
   }, []);
-
-  useEffect(() => {
-    function onClickOutside(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
-  }, []);
-
-  function handleLogout() {
-    const host = typeof window !== "undefined" ? window.location.hostname : "";
-    const isDev =
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host.endsWith(".replit.dev") ||
-      host.endsWith(".repl.co") ||
-      host.endsWith(".vercel.app");
-    if (isDev) {
-      alert(
-        "Sign-out only takes effect on the published .replit.app site.\n" +
-          "The development preview bypasses login so you can keep working."
-      );
-      setMenuOpen(false);
-      return;
-    }
-    ["REPL_AUTH", "connect.sid", "replit_auth"].forEach((c) => {
-      document.cookie = `${c}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
-    });
-    window.location.href = "/";
-  }
 
   return (
     <div style={{ display: "flex", height: "100vh", overflow: "hidden", background: "var(--bg-deep)" }}>
@@ -131,7 +90,7 @@ export default function Layout({ children, title }: { children: ReactNode; title
 
         <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
           <div style={{ fontSize: "0.65rem", color: "var(--text-3)", lineHeight: 1.5 }}>
-            Not investment advice
+            Public demo · personal data not saved · not investment advice
           </div>
         </div>
       </aside>
@@ -149,57 +108,9 @@ export default function Layout({ children, title }: { children: ReactNode; title
               {marketStatus.current_ist}
             </div>
           )}
-
-          {user && (
-            <div ref={menuRef} style={{ position: "relative" }}>
-              <button
-                onClick={() => setMenuOpen(o => !o)}
-                style={{
-                  display: "flex", alignItems: "center", gap: 8,
-                  background: "transparent", border: "1px solid var(--border)",
-                  borderRadius: 999, padding: "4px 10px 4px 4px", cursor: "pointer",
-                }}
-              >
-                <span style={{
-                  width: 28, height: 28, borderRadius: "50%",
-                  background: user.profile_image ? `center / cover url(${user.profile_image})` : "#1e3a5f",
-                  border: "1px solid var(--border)",
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  color: "#93c5fd", fontWeight: 700, fontSize: "0.75rem",
-                }}>
-                  {!user.profile_image && (user.name?.[0]?.toUpperCase() || "U")}
-                </span>
-                <span style={{ fontSize: "0.8rem", color: "var(--text-2)", fontWeight: 500 }}>
-                  {user.name}
-                </span>
-              </button>
-              {menuOpen && (
-                <div style={{
-                  position: "absolute", right: 0, top: "calc(100% + 6px)",
-                  background: "var(--bg-base)", border: "1px solid var(--border)",
-                  borderRadius: 10, minWidth: 180, padding: 6, zIndex: 50,
-                  boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
-                }}>
-                  <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)", marginBottom: 4 }}>
-                    <div style={{ fontSize: "0.8rem", color: "var(--text-1)", fontWeight: 600 }}>{user.name}</div>
-                    <div style={{ fontSize: "0.65rem", color: "var(--text-3)", marginTop: 2 }}>Signed in</div>
-                  </div>
-                  <button
-                    onClick={handleLogout}
-                    style={{
-                      width: "100%", textAlign: "left",
-                      background: "transparent", border: "none", color: "var(--text-2)",
-                      padding: "8px 12px", fontSize: "0.8rem", borderRadius: 6, cursor: "pointer",
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = "var(--bg-hover)")}
-                    onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-                  >
-                    Sign out
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+          <span style={{ fontSize: "0.72rem", color: "var(--gold)", fontWeight: 600 }}>
+            Public demo
+          </span>
         </header>
 
         <main style={{ flex: 1, overflowY: "auto", padding: "24px" }}>
