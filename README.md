@@ -41,3 +41,21 @@ frontend terminal to the same port so the development proxy can reach it.
 ```powershell
 pnpm build
 ```
+
+## Deploy frontend to Netlify
+
+The frontend is a static Vite site. The Python API must run separately; the
+existing Railway configuration can be used to deploy it.
+
+1. Deploy the API from this repository to Railway.
+2. Set `ALLOWED_ORIGINS` on Railway to your Netlify site origin, for example
+   `https://your-site.netlify.app`.
+3. Import this repository into Netlify. The included `netlify.toml` sets the
+   frontend build command, publish directory, and SPA fallback.
+4. Set the Netlify environment variable `VITE_API_URL` to the Railway API
+   origin, for example `https://your-api.up.railway.app` (no trailing slash),
+   then trigger a new deploy.
+
+The current sign-in flow relies on Replit Auth headers and will not authenticate
+users on Netlify. Choose and configure a production authentication provider
+before exposing personal portfolios or broker credentials.

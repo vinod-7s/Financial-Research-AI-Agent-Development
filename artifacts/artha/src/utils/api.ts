@@ -1,4 +1,4 @@
-const BASE = "";
+const BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "");
 
 async function req<T = any>(path: string, method = "GET", body?: any): Promise<T> {
   const opts: RequestInit = {

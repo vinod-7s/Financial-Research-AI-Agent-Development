@@ -2,6 +2,7 @@
   "name": "workspace",
   "version": "0.0.0",
   "license": "MIT",
+  "packageManager": "pnpm@11.5.2",
   "scripts": {
     "dev": "pnpm run dev:web",
     "dev:web": "pnpm --filter @workspace/artha run dev",
