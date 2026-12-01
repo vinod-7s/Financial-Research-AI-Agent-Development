@@ -1,0 +1,11 @@
+[phases.setup]
+nixPkgs = ["python312", "python312Packages.pip"]
+
+[phases.install]
+cmds = [
+  "pip install uv",
+  "uv sync --frozen --no-dev"
+]
+
+[start]
+cmd = "uv run python backend/main.py"
