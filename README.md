@@ -56,7 +56,13 @@ existing Railway configuration can be used to deploy it.
    origin, for example `https://your-api.up.railway.app` (no trailing slash),
    then trigger a new deploy.
 
-The API defaults to `PUBLIC_DEMO_MODE=true`. In this no-login mode, market
-research and calculators remain available, while personal and broker data
-endpoints are disabled. Set `PUBLIC_DEMO_MODE=true` explicitly in Railway for
-the public deployment.
+The API defaults to `PUBLIC_DEMO_MODE=true`. No login is required. Market
+research and calculators are public; portfolio, watchlist, expense, and budget
+data are saved only in the visitor's browser and do not sync across devices.
+Broker connections are disabled so the public demo never collects broker
+credentials. The backend blocks its personal-data endpoints in public-demo
+mode. Market quotes refresh in the app every five minutes and may be delayed
+by the upstream data provider; they are not tick-by-tick real-time.
+
+Keep `PUBLIC_DEMO_MODE=true` on the public deployment. The monitoring summary
+does not return server-side personal-data counts in this mode.

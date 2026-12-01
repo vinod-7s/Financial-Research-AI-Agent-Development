@@ -77,6 +77,7 @@ export default function Portfolio() {
   const [holdings, setHoldings] = useState<any[]>([]);
   const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [tab, setTab] = useState<"holdings"|"add">("holdings");
   const today = new Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}`;
@@ -87,15 +88,22 @@ export default function Portfolio() {
 
   async function load() {
     setLoading(true);
+    setLoadError("");
     try {
       const port = await api.portfolioGet();
       setHoldings(port.holdings || []);
       setSummary(port.summary || {});
-    } catch {}
+    } catch (e: any) {
+      setLoadError(e?.message || "Unable to load saved portfolio data.");
+    }
     setLoading(false);
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    const refresh = window.setInterval(load, 5 * 60 * 1000);
+    return () => window.clearInterval(refresh);
+  }, []);
 
   async function addHolding(e: React.FormEvent) {
     e.preventDefault();
@@ -130,7 +138,9 @@ export default function Portfolio() {
     try {
       await api.portfolioRemove(id);
       await load();
-    } catch {}
+    } catch (e: any) {
+      setLoadError(e?.message || "Unable to remove holding.");
+    }
     setRemoving(null);
   }
 
@@ -138,6 +148,14 @@ export default function Portfolio() {
 
   return (
     <Layout title="Portfolio Tracker">
+      {loadError && (
+        <div style={{ color: "var(--red)", fontSize: "0.85rem", marginBottom: 14 }}>{loadError}</div>
+      )}
+      {summary?.quotes_unavailable && (
+        <div style={{ color: "var(--text-2)", fontSize: "0.82rem", marginBottom: 14 }}>
+          Some live quotes are unavailable. Those holdings use their buy price until quotes are available.
+        </div>
+      )}
       {summary && (
         <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:12, marginBottom:20 }}>
           {[

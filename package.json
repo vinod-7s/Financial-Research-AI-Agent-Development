@@ -7,7 +7,7 @@
     "dev": "pnpm run dev:web",
     "dev:web": "pnpm --filter @workspace/artha run dev",
     "dev:api": "python backend/main.py",
-    "build": "pnpm run typecheck && pnpm -r --if-present run build",
+    "build": "pnpm --filter @workspace/artha run typecheck && pnpm --filter @workspace/artha run build",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck"
   },

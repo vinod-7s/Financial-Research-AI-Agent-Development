@@ -26,9 +26,11 @@ export default function Watchlist() {
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
   const [msg, setMsg] = useState("");
+  const [loadError, setLoadError] = useState("");
 
   async function load() {
     setLoading(true);
+    setLoadError("");
     try {
       const wl = await api.watchlistGet();
       setList(wl.watchlist || []);
@@ -37,11 +39,17 @@ export default function Watchlist() {
       const map: Record<string, any> = {};
       symbols.forEach((s: string, i: number) => { map[s] = results[i]; });
       setQuotes(map);
-    } catch {}
+    } catch (e: any) {
+      setLoadError(e?.message || "Unable to load saved watchlist data.");
+    }
     setLoading(false);
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    const refresh = window.setInterval(load, 5 * 60 * 1000);
+    return () => window.clearInterval(refresh);
+  }, []);
 
   async function addSymbol(e: React.FormEvent) {
     e.preventDefault();
@@ -68,11 +76,16 @@ export default function Watchlist() {
     try {
       await api.watchlistRemove(sym);
       await load();
-    } catch {}
+    } catch (e: any) {
+      setMsg(`❌ ${e?.message || "Unable to remove symbol."}`);
+    }
   }
 
   return (
     <Layout title="Watchlist">
+      {loadError && (
+        <div style={{ color: "var(--red)", fontSize: "0.85rem", marginBottom: 14 }}>{loadError}</div>
+      )}
       <form onSubmit={addSymbol} style={{ display:"flex", gap:10, marginBottom:20, flexWrap:"wrap" }}>
         <input
           className="input"

@@ -10,6 +10,8 @@ const NAV = [
   { href: "/bonds",               icon: "🏦", label: "Bonds" },
   { href: "/economic-indicators", icon: "🌐", label: "Economic Data" },
   { href: "/compare",             icon: "⚖️",  label: "Compare" },
+  { href: "/portfolio",           icon: "💼", label: "Portfolio" },
+  { href: "/watchlist",           icon: "👁️",  label: "Watchlist" },
   { href: "/sectors",             icon: "🏭", label: "Sectors" },
   { href: "/calculators",         icon: "🧮", label: "Calculators" },
   { href: "/wellness",            icon: "💯", label: "Wellness" },
@@ -90,7 +92,7 @@ export default function Layout({ children, title }: { children: ReactNode; title
 
         <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
           <div style={{ fontSize: "0.65rem", color: "var(--text-3)", lineHeight: 1.5 }}>
-            Public demo · personal data not saved · not investment advice
+            No login · data stays in this browser · not investment advice
           </div>
         </div>
       </aside>

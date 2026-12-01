@@ -1,10 +1,133 @@
 const BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "");
 
+type WatchlistRecord = {
+  id: number;
+  symbol: string;
+  exchange: string;
+  added_at: string;
+};
+
+type PortfolioRecord = {
+  id: number;
+  symbol: string;
+  quantity: number;
+  buy_price: number;
+  buy_date: string;
+};
+
+type TransactionRecord = {
+  id: number;
+  symbol: string;
+  txn_type: string;
+  quantity: number;
+  price: number;
+  txn_date: string;
+};
+
+type ExpenseRecord = {
+  amount: number;
+  category: string;
+  [key: string]: unknown;
+};
+
+type BudgetRecord = {
+  category: string;
+  monthly_limit: number;
+  spent: number;
+};
+
+type StoredExpenseRecord = ExpenseRecord & { expense_id: string };
+
+const STORAGE_KEYS = {
+  watchlist: "artha:public-demo:watchlist",
+  portfolio: "artha:public-demo:portfolio",
+  transactions: "artha:public-demo:transactions",
+  expenses: "artha:public-demo:expenses",
+  budgets: "artha:public-demo:budgets",
+};
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+const isWatchlistRecord = (value: unknown): value is WatchlistRecord =>
+  isObjectRecord(value) &&
+  isFiniteNumber(value.id) &&
+  typeof value.symbol === "string" &&
+  typeof value.exchange === "string" &&
+  typeof value.added_at === "string";
+
+const isPortfolioRecord = (value: unknown): value is PortfolioRecord =>
+  isObjectRecord(value) &&
+  isFiniteNumber(value.id) &&
+  typeof value.symbol === "string" &&
+  isFiniteNumber(value.quantity) &&
+  isFiniteNumber(value.buy_price) &&
+  typeof value.buy_date === "string";
+
+const isTransactionRecord = (value: unknown): value is TransactionRecord =>
+  isObjectRecord(value) &&
+  isFiniteNumber(value.id) &&
+  typeof value.symbol === "string" &&
+  typeof value.txn_type === "string" &&
+  isFiniteNumber(value.quantity) &&
+  isFiniteNumber(value.price) &&
+  typeof value.txn_date === "string";
+
+const isExpenseRecord = (value: unknown): value is StoredExpenseRecord =>
+  isObjectRecord(value) &&
+  typeof value.expense_id === "string" &&
+  typeof value.category === "string" &&
+  isFiniteNumber(value.amount);
+
+const isBudgetRecord = (value: unknown): value is BudgetRecord =>
+  isObjectRecord(value) &&
+  typeof value.category === "string" &&
+  isFiniteNumber(value.monthly_limit) &&
+  isFiniteNumber(value.spent);
+
+function readLocal<T>(key: string, isItem: (value: unknown) => value is T): T[] {
+  if (typeof window === "undefined") return [];
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(key);
+  } catch {
+    throw new Error("Browser storage is unavailable. Check your browser privacy settings.");
+  }
+  if (raw === null) return [];
+
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error("Saved browser data is unreadable. Clear this site's local storage and try again.");
+  }
+  if (!Array.isArray(value) || !value.every(isItem)) {
+    throw new Error("Saved browser data has an invalid format. Clear this site's local storage and try again.");
+  }
+  return value;
+}
+
+function writeLocal<T>(key: string, value: T[]): void {
+  if (typeof window === "undefined") {
+    throw new Error("Browser storage is not available.");
+  }
+  window.localStorage.setItem(key, JSON.stringify(value));
+}
+
+function nextId(items: { id: number }[]): number {
+  return items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+}
+
 async function req<T = any>(path: string, method = "GET", body?: any): Promise<T> {
   const opts: RequestInit = {
     method,
     headers: { "Content-Type": "application/json" },
-    credentials: "include",
+    credentials: "omit",
   };
   if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(`${BASE}${path}`, opts);
@@ -35,19 +158,109 @@ export const api = {
   sectorList: () => req("/api/v1/sectors/list"),
   sectorCompare: (sector: string) => req(`/api/v1/sectors/compare?sector=${sector}`),
 
-  // Watchlist (Week 5-6)
-  watchlistGet: () => req("/api/v1/watchlist"),
-  watchlistAdd: (symbol: string, exchange = "NSE") =>
-    req("/api/v1/watchlist/add", "POST", { symbol, exchange }),
-  watchlistRemove: (symbol: string) =>
-    req(`/api/v1/watchlist/${encodeURIComponent(symbol)}`, "DELETE"),
+  // Public demo personal data stays in this browser.
+  watchlistGet: async () => ({
+    watchlist: readLocal(STORAGE_KEYS.watchlist, isWatchlistRecord).sort((a, b) =>
+      b.added_at.localeCompare(a.added_at)
+    ),
+  }),
+  watchlistAdd: async (symbol: string, exchange = "NSE") => {
+    const watchlist = readLocal(STORAGE_KEYS.watchlist, isWatchlistRecord);
+    const normalizedSymbol = symbol.trim().toUpperCase();
+    const updated = watchlist.filter((item) => item.symbol !== normalizedSymbol);
+    updated.push({
+      id: nextId(updated),
+      symbol: normalizedSymbol,
+      exchange: exchange.toUpperCase(),
+      added_at: new Date().toISOString(),
+    });
+    writeLocal(STORAGE_KEYS.watchlist, updated);
+    return { status: "added", symbol: normalizedSymbol, exchange: exchange.toUpperCase() };
+  },
+  watchlistRemove: async (symbol: string) => {
+    const normalizedSymbol = symbol.trim().toUpperCase();
+    const watchlist = readLocal(STORAGE_KEYS.watchlist, isWatchlistRecord);
+    writeLocal(
+      STORAGE_KEYS.watchlist,
+      watchlist.filter((item) => item.symbol !== normalizedSymbol)
+    );
+    return { status: "removed", symbol: normalizedSymbol };
+  },
 
-  // Portfolio (Week 5-6)
-  portfolioGet: () => req("/api/v1/portfolio"),
-  portfolioAdd: (item: { symbol: string; quantity: number; buy_price: number; buy_date: string }) =>
-    req("/api/v1/portfolio/add", "POST", item),
-  portfolioRemove: (id: number) => req(`/api/v1/portfolio/${id}`, "DELETE"),
-  transactions: () => req("/api/v1/portfolio/transactions"),
+  portfolioGet: async () => {
+    const saved = readLocal(STORAGE_KEYS.portfolio, isPortfolioRecord);
+    let quotesUnavailable = false;
+    const holdings = await Promise.all(saved.map(async (item) => {
+      let currentPrice = item.buy_price;
+      try {
+        const quote = await req<{ current_price?: number }>(
+          `/api/v1/stocks/quote/${encodeURIComponent(item.symbol)}`
+        );
+        if (typeof quote.current_price === "number" && quote.current_price > 0) {
+          currentPrice = quote.current_price;
+        } else {
+          quotesUnavailable = true;
+        }
+      } catch {
+        quotesUnavailable = true;
+      }
+
+      const invested = Number((item.quantity * item.buy_price).toFixed(2));
+      const currentValue = Number((item.quantity * currentPrice).toFixed(2));
+      const pnl = Number((currentValue - invested).toFixed(2));
+      return {
+        ...item,
+        current_price: currentPrice,
+        invested,
+        current_value: currentValue,
+        pnl,
+        pnl_pct: invested ? Number((pnl / invested * 100).toFixed(2)) : 0,
+      };
+    }));
+
+    const totalInvested = holdings.reduce((total, item) => total + item.invested, 0);
+    const currentValue = holdings.reduce((total, item) => total + item.current_value, 0);
+    const totalPnl = Number((currentValue - totalInvested).toFixed(2));
+    return {
+      holdings,
+      summary: {
+        total_invested: Number(totalInvested.toFixed(2)),
+        current_value: Number(currentValue.toFixed(2)),
+        total_pnl: totalPnl,
+        total_pnl_pct: totalInvested ? Number((totalPnl / totalInvested * 100).toFixed(2)) : 0,
+        quotes_unavailable: quotesUnavailable,
+      },
+    };
+  },
+  portfolioAdd: async (item: { symbol: string; quantity: number; buy_price: number; buy_date: string }) => {
+    const holdings = readLocal(STORAGE_KEYS.portfolio, isPortfolioRecord);
+    const holding = { ...item, id: nextId(holdings) };
+    writeLocal(STORAGE_KEYS.portfolio, [...holdings, holding]);
+
+    const transactions = readLocal(STORAGE_KEYS.transactions, isTransactionRecord);
+    writeLocal(STORAGE_KEYS.transactions, [
+      ...transactions,
+      {
+        id: nextId(transactions),
+        symbol: item.symbol,
+        txn_type: "BUY",
+        quantity: item.quantity,
+        price: item.buy_price,
+        txn_date: item.buy_date,
+      },
+    ]);
+    return { status: "added", ...item };
+  },
+  portfolioRemove: async (id: number) => {
+    const holdings = readLocal(STORAGE_KEYS.portfolio, isPortfolioRecord);
+    writeLocal(STORAGE_KEYS.portfolio, holdings.filter((item) => item.id !== id));
+    return { status: "removed", id };
+  },
+  transactions: async () => ({
+    transactions: readLocal(STORAGE_KEYS.transactions, isTransactionRecord).sort((a, b) =>
+      b.txn_date.localeCompare(a.txn_date)
+    ),
+  }),
 
   // Calculators (Week 5-6)
   sip: (data: { monthly_amount: number; annual_return: number; years: number; step_up_percent?: number }) =>
@@ -55,12 +268,46 @@ export const api = {
   tax: (data: { buy_price: number; sell_price: number; quantity: number; holding_days: number; asset_type?: string }) =>
     req("/api/v1/calculators/tax", "POST", data),
 
-  // Personal Finance
-  addExpense: (data: any) => req("/api/v1/expenses/add", "POST", data),
-  getExpenses: () => req("/api/v1/expenses"),
-  setBudget: (category: string, monthly_limit: number) =>
-    req("/api/v1/budget/set", "POST", { category, monthly_limit }),
-  getBudget: () => req("/api/v1/budget/summary"),
+  // Personal finance records stay in this browser.
+  addExpense: async (data: ExpenseRecord) => {
+    const expenses = readLocal(STORAGE_KEYS.expenses, isExpenseRecord);
+    const expense_id = `exp_${Date.now()}`;
+    const entry = { ...data, expense_id };
+    writeLocal(STORAGE_KEYS.expenses, [...expenses, entry]);
+    return { expense_id, status: "added", ...data };
+  },
+  getExpenses: async () => {
+    const expenses = readLocal(STORAGE_KEYS.expenses, isExpenseRecord);
+    const by_category: Record<string, number> = {};
+    for (const expense of expenses) {
+      by_category[expense.category] = Number(
+        ((by_category[expense.category] ?? 0) + expense.amount).toFixed(2)
+      );
+    }
+    return {
+      total_expenses: expenses.length,
+      total_amount: Number(expenses.reduce((total, expense) => total + expense.amount, 0).toFixed(2)),
+      by_category,
+      expenses,
+    };
+  },
+  setBudget: async (category: string, monthly_limit: number) => {
+    const budgets = readLocal(STORAGE_KEYS.budgets, isBudgetRecord);
+    const updated = budgets.filter((budget) => budget.category !== category);
+    updated.push({ category, monthly_limit, spent: 0 });
+    writeLocal(STORAGE_KEYS.budgets, updated);
+    return { budget_id: `budget_${category}`, category, monthly_limit, status: "created" };
+  },
+  getBudget: async () => {
+    const budgets = readLocal(STORAGE_KEYS.budgets, isBudgetRecord).map((budget) => ({
+      ...budget,
+      remaining: budget.monthly_limit - budget.spent,
+      utilization_pct: budget.monthly_limit
+        ? Number((budget.spent / budget.monthly_limit * 100).toFixed(1))
+        : 0,
+    }));
+    return { budgets, total_budgets: budgets.length };
+  },
   calcEmi: (data: any) => req("/api/v1/debt/calculate-emi", "POST", data),
   insuranceNeeds: (data: any) => req("/api/v1/insurance/needs-analysis", "POST", data),
   retirementCorpus: (data: any) => req("/api/v1/retirement/corpus-calculation", "POST", data),
@@ -86,7 +333,18 @@ export const api = {
     req("/api/v1/chat/query", "POST", { message, context }),
 
   // Monitoring
-  monitoring: () => req("/api/v1/monitoring/summary"),
+  monitoring: async () => {
+    const monitoring = await req("/api/v1/monitoring/summary");
+    return {
+      ...monitoring,
+      database: {
+        ...monitoring.database,
+        watchlist_entries: readLocal(STORAGE_KEYS.watchlist, isWatchlistRecord).length,
+        portfolio_entries: readLocal(STORAGE_KEYS.portfolio, isPortfolioRecord).length,
+        transactions: readLocal(STORAGE_KEYS.transactions, isTransactionRecord).length,
+      },
+    };
+  },
 
   // Options (Week 3-4 Advanced)
   optionsChain: (symbol: string, expiryIndex = 0) =>

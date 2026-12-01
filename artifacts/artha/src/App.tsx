@@ -7,19 +7,20 @@ import Futures from "@/pages/futures";
 import Bonds from "@/pages/bonds";
 import EconomicIndicators from "@/pages/economic-indicators";
 import Compare from "@/pages/compare";
+import Portfolio from "@/pages/portfolio";
+import Watchlist from "@/pages/watchlist";
 import Sectors from "@/pages/sectors";
 import Calculators from "@/pages/calculators";
 import Wellness from "@/pages/wellness";
 import Chat from "@/pages/chat";
 
-function DisabledPersonalFeature({ title }: { title: string }) {
+function DisabledBrokerFeature() {
   return (
-    <Layout title={title}>
+    <Layout title="Brokers">
       <div className="card" style={{ maxWidth: 640, padding: 24 }}>
-        <div className="section-title">Unavailable in the public demo</div>
+        <div className="section-title">Broker connections are disabled</div>
         <p style={{ color: "var(--text-2)", lineHeight: 1.6 }}>
-          Portfolio, watchlist, and broker data are disabled because this demo
-          does not require login and does not store personal information.
+          This public demo does not collect or store broker credentials.
         </p>
       </div>
     </Layout>
@@ -36,12 +37,12 @@ function Router() {
       <Route path="/bonds" component={Bonds} />
       <Route path="/economic-indicators" component={EconomicIndicators} />
       <Route path="/compare" component={Compare} />
-      <Route path="/portfolio" component={() => <DisabledPersonalFeature title="Portfolio" />} />
-      <Route path="/watchlist" component={() => <DisabledPersonalFeature title="Watchlist" />} />
+      <Route path="/portfolio" component={Portfolio} />
+      <Route path="/watchlist" component={Watchlist} />
       <Route path="/sectors" component={Sectors} />
       <Route path="/calculators" component={Calculators} />
       <Route path="/wellness" component={Wellness} />
-      <Route path="/brokers" component={() => <DisabledPersonalFeature title="Brokers" />} />
+      <Route path="/brokers" component={DisabledBrokerFeature} />
       <Route path="/chat" component={Chat} />
     </Switch>
   );

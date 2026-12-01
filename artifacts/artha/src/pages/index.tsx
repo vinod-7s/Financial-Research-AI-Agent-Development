@@ -313,21 +313,51 @@ export default function Dashboard() {
   const [indices, setIndices] = useState<any[]>([]);
   const [topStocks, setTopStocks] = useState<any[]>([]);
   const [marketStatus, setMarketStatus] = useState<any>(null);
+  const [monitoring, setMonitoring] = useState<any>(null);
+  const [monitoringError, setMonitoringError] = useState<string | null>(null);
   const [dataAvailable, setDataAvailable] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [openIdx, setOpenIdx] = useState<{ label: string; symbol: string } | null>(null);
 
   useEffect(() => {
-    api.marketStatus().then(setMarketStatus).catch(() => {});
-    Promise.all(INDICES.map(i => api.quote(i.symbol).catch(() => null)))
-      .then(results => setIndices(results.map((r, i) => ({ label: INDICES[i].label, data: r }))));
-    Promise.all(QUICK_STOCKS.map(s => api.quote(s).catch(() => null)))
-      .then(results => {
-        const live = results.filter(Boolean);
-        setTopStocks(live);
-        setDataAvailable(live.length > 0);
-        setLoading(false);
-      });
+    let active = true;
+    const loadMarket = async () => {
+      const [status, indexResults, stockResults] = await Promise.all([
+        api.marketStatus().catch(() => null),
+        Promise.all(INDICES.map(i => api.quote(i.symbol).catch(() => null))),
+        Promise.all(QUICK_STOCKS.map(s => api.quote(s).catch(() => null))),
+      ]);
+      if (!active) return;
+      if (status) setMarketStatus(status);
+      setIndices(indexResults.map((data, i) => ({ label: INDICES[i].label, data })));
+      const live = stockResults.filter(Boolean);
+      setTopStocks(live);
+      setDataAvailable(live.length > 0);
+      setLoading(false);
+    };
+    const loadMonitoring = () => {
+      api.monitoring()
+        .then((data: any) => {
+          if (active) {
+            setMonitoring(data);
+            setMonitoringError(null);
+          }
+        })
+        .catch((error: Error) => {
+          if (active) setMonitoringError(error.message);
+        });
+    };
+
+    loadMarket();
+    loadMonitoring();
+    const refresh = window.setInterval(() => {
+      loadMarket();
+      loadMonitoring();
+    }, 5 * 60 * 1000);
+    return () => {
+      active = false;
+      window.clearInterval(refresh);
+    };
   }, []);
 
   return (
@@ -408,6 +438,34 @@ export default function Dashboard() {
 
         {/* News & Sentiment */}
         <NewsFeed />
+      </div>
+
+      <div className="card" style={{ padding: 20, marginBottom: 22 }}>
+        <div className="section-title">App & Browser Data</div>
+        {monitoringError && (
+          <div style={{ color: "var(--red)", fontSize: "0.82rem" }}>
+            Could not load service status: {monitoringError}
+          </div>
+        )}
+        {monitoring && (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 14 }}>
+            {[
+              { label: "Service", value: monitoring.api_status ?? "—" },
+              { label: "Cached quotes", value: monitoring.cache?.live_entries ?? "—" },
+              { label: "Watchlist items", value: monitoring.database?.watchlist_entries ?? 0 },
+              { label: "Portfolio holdings", value: monitoring.database?.portfolio_entries ?? 0 },
+              { label: "Transactions", value: monitoring.database?.transactions ?? 0 },
+            ].map(item => (
+              <div key={item.label}>
+                <div className="metric-label">{item.label}</div>
+                <div style={{ color: "var(--text-1)", fontWeight: 700, marginTop: 4 }}>{item.value}</div>
+              </div>
+            ))}
+          </div>
+        )}
+        <div style={{ color: "var(--text-3)", fontSize: "0.72rem", marginTop: 12 }}>
+          Market data refreshes every 5 minutes and may be delayed by the data provider.
+        </div>
       </div>
 
       {openIdx && <ReturnsModal index={openIdx} onClose={() => setOpenIdx(null)} />}

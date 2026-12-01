@@ -59,7 +59,6 @@ _PRIVATE_DATA_PATHS = (
     "/api/v1/brokers",
     "/api/v1/expenses",
     "/api/v1/budget",
-    "/api/v1/monitoring/summary",
 )
 
 @app.middleware("http")
@@ -1468,20 +1467,23 @@ async def financial_wellness_score(
 @app.get("/api/v1/monitoring/summary")
 async def monitoring_summary(request: Request):
     """API health, cache stats, and per-user DB summary (Week 7-8 monitoring)."""
-    uid = current_user_id(request)
-    conn = get_db()
-    try:
-        watchlist_count = conn.execute(
-            "SELECT COUNT(*) FROM watchlist WHERE user_id = ?", (uid,)
-        ).fetchone()[0]
-        portfolio_count = conn.execute(
-            "SELECT COUNT(*) FROM portfolio WHERE user_id = ?", (uid,)
-        ).fetchone()[0]
-        txn_count = conn.execute(
-            "SELECT COUNT(*) FROM transactions WHERE user_id = ?", (uid,)
-        ).fetchone()[0]
-    finally:
-        conn.close()
+    if PUBLIC_DEMO_MODE:
+        watchlist_count = portfolio_count = txn_count = 0
+    else:
+        uid = current_user_id(request)
+        conn = get_db()
+        try:
+            watchlist_count = conn.execute(
+                "SELECT COUNT(*) FROM watchlist WHERE user_id = ?", (uid,)
+            ).fetchone()[0]
+            portfolio_count = conn.execute(
+                "SELECT COUNT(*) FROM portfolio WHERE user_id = ?", (uid,)
+            ).fetchone()[0]
+            txn_count = conn.execute(
+                "SELECT COUNT(*) FROM transactions WHERE user_id = ?", (uid,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
 
     now = time.time()
     live_cache_entries = sum(1 for k in _cache if now < _cache_ttl.get(k, 0))
