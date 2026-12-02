@@ -11,6 +11,11 @@ from typing import List, Optional, Dict, Any
 from enum import Enum
 from contextlib import contextmanager
 
+import httpx
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).with_name(".env"))
+
 sys.path.insert(0, str(Path(__file__).parent))
 
 from fastapi import FastAPI, HTTPException, Query, Body, Request, Depends
@@ -1305,7 +1310,7 @@ async def fundamental_analysis(symbol: str):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  WEEK 6 (continued) — AI Chat Assistant (optional Claude)
+#  WEEK 6 (continued) — AI Chat Assistant (optional Gemini / Claude)
 # ══════════════════════════════════════════════════════════════════════════════
 SYSTEM_PROMPT = """You are Artha, an expert AI financial research assistant specialising in Indian stock markets (NSE/BSE). 
 You provide clear, data-driven analysis and planning advice. Always remind users you are not a SEBI-registered advisor.
@@ -1313,16 +1318,113 @@ Format responses with headers and bullet points for readability."""
 
 @app.post("/api/v1/chat/query")
 async def chat_query(req: ChatRequest):
-    """AI financial assistant. Uses Claude if CLAUDE_API_KEY is set, else rule-based fallback."""
-    api_key = os.environ.get("CLAUDE_API_KEY", "")
+    """AI assistant. Prefer Gemini, then Claude, then the rule-based fallback."""
     user_msg = req.message.strip()
     if not user_msg:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
-    if api_key:
+    gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_api_key:
+        model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", model):
+            raise HTTPException(status_code=500, detail="GEMINI_MODEL contains invalid characters.")
+
+        prompt = user_msg
+        if req.context:
+            prompt = f"Context: {req.context}\n\nQuestion: {user_msg}"
+        payload = {
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"maxOutputTokens": 1024},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                response = await client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": gemini_api_key},
+                    json=payload,
+                )
+        except httpx.TimeoutException:
+            logger.warning("Gemini request timed out.")
+            raise HTTPException(status_code=504, detail="Gemini timed out. Please try again.")
+        except httpx.RequestError as exc:
+            logger.error("Gemini request failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Could not connect to Gemini.")
+
+        if response.is_error:
+            try:
+                error_data = response.json()
+            except ValueError:
+                error_data = {}
+            api_error = error_data.get("error") if isinstance(error_data, dict) else None
+            api_error = api_error if isinstance(api_error, dict) else {}
+            error_status = api_error.get("status")
+            error_message = api_error.get("message", "")
+            error_message = error_message.lower() if isinstance(error_message, str) else ""
+            if (
+                response.status_code in {401, 403}
+                or error_status == "UNAUTHENTICATED"
+                or "api key not valid" in error_message
+                or "invalid api key" in error_message
+            ):
+                logger.warning("Gemini rejected the configured API key.")
+                raise HTTPException(
+                    status_code=502,
+                    detail="Gemini rejected GEMINI_API_KEY. Check the key, its restrictions, and Gemini API access.",
+                )
+            if response.status_code == 429 or error_status == "RESOURCE_EXHAUSTED":
+                logger.warning("Gemini quota or rate limit reached.")
+                raise HTTPException(
+                    status_code=429,
+                    detail="Gemini quota or rate limit reached. Check the project's usage and billing.",
+                )
+            logger.error("Gemini returned HTTP %s.", response.status_code)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Gemini request failed with HTTP {response.status_code}.",
+            )
+        try:
+            result = response.json()
+        except ValueError:
+            logger.error("Gemini returned invalid JSON.")
+            raise HTTPException(status_code=502, detail="Gemini returned an invalid response.")
+
+        candidates = result.get("candidates") if isinstance(result, dict) else None
+        candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
+        content = candidate.get("content", {}) if isinstance(candidate, dict) else {}
+        parts = content.get("parts", []) if isinstance(content, dict) else []
+        answer = "\n".join(
+            part["text"]
+            for part in parts
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        ).strip()
+        if not answer:
+            prompt_feedback = result.get("promptFeedback") if isinstance(result, dict) else None
+            block_reason = (
+                prompt_feedback.get("blockReason")
+                if isinstance(prompt_feedback, dict)
+                else None
+            )
+            if block_reason:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Gemini blocked this prompt. Rephrase it and try again.",
+                )
+            logger.error("Gemini response contained no text.")
+            raise HTTPException(status_code=502, detail="Gemini returned no text. Please try again.")
+        return {
+            "response": answer,
+            "model": model,
+            "provider": "Google Gemini",
+            "timestamp": datetime.utcnow().isoformat(),
+        }
+
+    claude_api_key = os.environ.get("CLAUDE_API_KEY", "").strip()
+    _claude_error_prefix = ""
+    if claude_api_key:
         try:
             from anthropic import Anthropic
-            client = Anthropic(api_key=api_key)
+            client = Anthropic(api_key=claude_api_key)
             messages = [{"role": "user", "content": user_msg}]
             if req.context:
                 messages[0]["content"] = f"Context: {req.context}\n\nQuestion: {user_msg}"
@@ -1335,6 +1437,7 @@ async def chat_query(req: ChatRequest):
             return {
                 "response": response.content[0].text,
                 "model": "claude-3-5-sonnet",
+                "provider": "Anthropic Claude",
                 "timestamp": datetime.utcnow().isoformat(),
             }
         except Exception as e:
@@ -1369,9 +1472,13 @@ async def chat_query(req: ChatRequest):
             else:
                 _claude_error_prefix = ""
 
+    else:
+        _claude_error_prefix = (
+            "**Gemini is not configured.** Set `GEMINI_API_KEY` in the backend "
+            "environment for AI-generated answers. This response is rule-based.\n\n---\n\n"
+        )
+
     # Rule-based fallback (also reached if Claude failed in a known way above)
-    if "_claude_error_prefix" not in dir():
-        _claude_error_prefix = ""
     msg_lower = user_msg.lower()
     if any(k in msg_lower for k in ["sip", "systematic investment"]):
         answer = ("A SIP (Systematic Investment Plan) lets you invest a fixed amount monthly in mutual funds. "
@@ -1392,11 +1499,11 @@ async def chat_query(req: ChatRequest):
     else:
         answer = (f"I'm Artha, your AI financial assistant. I can help with stock analysis, "
                   f"technical indicators, SIP calculations, tax planning, and more. "
-                  f"Set CLAUDE_API_KEY for full Claude-powered responses. "
                   f"You asked: \"{user_msg}\"")
     return {
         "response": _claude_error_prefix + answer,
         "model": "rule-based-fallback",
+        "provider": "Rule-based fallback",
         "timestamp": datetime.utcnow().isoformat(),
     }
 

@@ -36,6 +36,19 @@ The frontend port and base path default to `5000` and `/`. Set `PORT` or
 port `8000` by default; if you change its `PORT`, set `API_PORT` in the
 frontend terminal to the same port so the development proxy can reach it.
 
+## Configure the AI assistant
+
+For local Gemini use, copy `backend/.env.example` to `backend/.env` and set
+`GEMINI_API_KEY` to your key from [Google AI Studio](https://aistudio.google.com/apikey).
+The backend reads this file; it is ignored by Git. Keep the key server-side and
+never put it in frontend variables such as `VITE_*`.
+
+The assistant uses Gemini by default when `GEMINI_API_KEY` is set. The optional
+`GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. If Gemini is not configured,
+the backend uses `CLAUDE_API_KEY` when present, then its rule-based fallback.
+For Railway, set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) in the API
+service's environment variables instead of uploading a `.env` file.
+
 ## Build
 
 ```powershell
