@@ -125,7 +125,7 @@ export default function Chat() {
           </button>
         </div>
         <div style={{ fontSize:"0.65rem", color:"var(--text-3)", textAlign:"center", marginTop:6 }}>
-          Not investment advice · Powered by Claude AI (Anthropic)
+          Not investment advice · Gemini / Claude uses a backend API key
         </div>
       </div>
     </Layout>
