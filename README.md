@@ -41,7 +41,9 @@ frontend terminal to the same port so the development proxy can reach it.
 For local Gemini use, copy `backend/.env.example` to `backend/.env` and set
 `GEMINI_API_KEY` to your key from [Google AI Studio](https://aistudio.google.com/apikey).
 The backend reads this file; it is ignored by Git. Keep the key server-side and
-never put it in frontend variables such as `VITE_*`.
+never put it in frontend variables such as `VITE_*`. In PowerShell, run
+`Copy-Item backend\.env.example backend\.env` first, then restart `pnpm dev:api`
+after saving the key.
 
 The assistant uses Gemini by default when `GEMINI_API_KEY` is set. The optional
 `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. If Gemini is not configured,
