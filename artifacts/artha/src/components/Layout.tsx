@@ -15,6 +15,7 @@ const NAV = [
   { href: "/sectors",             icon: "🏭", label: "Sectors" },
   { href: "/calculators",         icon: "🧮", label: "Calculators" },
   { href: "/wellness",            icon: "💯", label: "Wellness" },
+  { href: "/brokers",             icon: "🔗", label: "Broker selection" },
   { href: "/chat",                icon: "🤖", label: "AI Assistant" },
 ];
 
@@ -92,7 +93,7 @@ export default function Layout({ children, title }: { children: ReactNode; title
 
         <div style={{ padding: "12px 16px", borderTop: "1px solid var(--border)" }}>
           <div style={{ fontSize: "0.65rem", color: "var(--text-3)", lineHeight: 1.5 }}>
-            No login · data stays in this browser · not investment advice
+            Public research · broker accounts require sign-in · not investment advice
           </div>
         </div>
       </aside>

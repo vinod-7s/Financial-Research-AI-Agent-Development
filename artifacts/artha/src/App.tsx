@@ -13,19 +13,7 @@ import Sectors from "@/pages/sectors";
 import Calculators from "@/pages/calculators";
 import Wellness from "@/pages/wellness";
 import Chat from "@/pages/chat";
-
-function DisabledBrokerFeature() {
-  return (
-    <Layout title="Brokers">
-      <div className="card" style={{ maxWidth: 640, padding: 24 }}>
-        <div className="section-title">Broker connections are disabled</div>
-        <p style={{ color: "var(--text-2)", lineHeight: 1.6 }}>
-          This public demo does not collect or store broker credentials.
-        </p>
-      </div>
-    </Layout>
-  );
-}
+import Brokers from "@/pages/brokers";
 
 function Router() {
   return (
@@ -42,7 +30,7 @@ function Router() {
       <Route path="/sectors" component={Sectors} />
       <Route path="/calculators" component={Calculators} />
       <Route path="/wellness" component={Wellness} />
-      <Route path="/brokers" component={DisabledBrokerFeature} />
+      <Route path="/brokers" component={Brokers} />
       <Route path="/chat" component={Chat} />
     </Switch>
   );

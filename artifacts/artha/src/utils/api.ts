@@ -123,11 +123,16 @@ function nextId(items: { id: number }[]): number {
   return items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
 }
 
-async function req<T = any>(path: string, method = "GET", body?: any): Promise<T> {
+async function req<T = any>(
+  path: string,
+  method = "GET",
+  body?: any,
+  credentials: RequestCredentials = "omit",
+): Promise<T> {
   const opts: RequestInit = {
     method,
     headers: { "Content-Type": "application/json" },
-    credentials: "omit",
+    credentials,
   };
   if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(`${BASE}${path}`, opts);
@@ -322,15 +327,23 @@ export const api = {
     return req(`/api/v1/wellness/financial-score?${qs}`);
   },
 
-  // Brokers
-  brokersGet: () => req("/api/v1/brokers"),
-  brokerAdd: (data: { broker: string; client_id?: string; api_key?: string; api_secret?: string; totp_secret?: string; redirect_url?: string }) =>
-    req("/api/v1/brokers/add", "POST", data),
-  brokerRemove: (id: number) => req(`/api/v1/brokers/${id}`, "DELETE"),
+  // Auth
+  authMe: () => req("/api/v1/auth/me", "GET", undefined, "include"),
+  authRegister: (email: string, password: string) =>
+    req("/api/v1/auth/register", "POST", { email, password }, "include"),
+  authLogin: (email: string, password: string) =>
+    req("/api/v1/auth/login", "POST", { email, password }, "include"),
+  authLogout: () => req("/api/v1/auth/logout", "POST", {}, "include"),
+  authVerify: (token: string) =>
+    req("/api/v1/auth/verify", "POST", { token }, "include"),
+  authForgotPassword: (email: string) =>
+    req("/api/v1/auth/password/forgot", "POST", { email }, "include"),
+  authResetPassword: (token: string, password: string) =>
+    req("/api/v1/auth/password/reset", "POST", { token, password }, "include"),
 
   // Chat (Week 6-8)
-  chat: (message: string, context?: string) =>
-    req("/api/v1/chat/query", "POST", { message, context }),
+  chat: (message: string, history: { role: "user" | "assistant"; content: string }[] = []) =>
+    req("/api/v1/chat/query", "POST", { message, history }),
 
   // Monitoring
   monitoring: async () => {

@@ -71,13 +71,31 @@ existing Railway configuration can be used to deploy it.
    origin, for example `https://your-api.up.railway.app` (no trailing slash),
    then trigger a new deploy.
 
-The API defaults to `PUBLIC_DEMO_MODE=true`. No login is required. Market
-research and calculators are public; portfolio, watchlist, expense, and budget
-data are saved only in the visitor's browser and do not sync across devices.
-Broker connections are disabled so the public demo never collects broker
-credentials. The backend blocks its personal-data endpoints in public-demo
-mode. Market quotes refresh in the app every five minutes and may be delayed
-by the upstream data provider; they are not tick-by-tick real-time.
+The API defaults to `PUBLIC_DEMO_MODE=true`. Market research and calculators
+remain public; portfolio, watchlist, expense, and budget data stay in the
+visitor's browser and do not sync across devices. The broker page lists the
+current provider catalog, but it does not accept credentials or place orders.
+Each broker requires its own secure integration and sandbox testing before live
+trading can be enabled. Market quotes refresh in the app every five minutes
+and may be delayed by the upstream data provider; they are not tick-by-tick
+real-time.
 
-Keep `PUBLIC_DEMO_MODE=true` on the public deployment. The monitoring summary
-does not return server-side personal-data counts in this mode.
+Email/password accounts are available on the broker page for account setup.
+To enable registration, set `AUTH_FRONTEND_URL` to the exact Netlify origin,
+set `ALLOWED_ORIGINS` to the exact frontend origin (never `*`), and configure
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, and, if required by the provider,
+`SMTP_USERNAME` and `SMTP_PASSWORD` on Railway. Use
+`AUTH_COOKIE_SECURE=true` and `AUTH_COOKIE_SAMESITE=none` for Netlify-to-Railway
+cross-origin requests. Keep the cookie settings in the frontend/server
+deployment configuration, not in client-side Vite variables. Some browsers
+block third-party cookies between the default Netlify and Railway domains;
+custom frontend/API domains under the same parent domain provide more reliable
+session cookies.
+
+The current account store uses SQLite at `backend/finance.db` by default.
+For deployed accounts, mount persistent storage and set
+`FINANCE_DB_PATH` to a file on that volume (for example `/data/finance.db`),
+then run a single API instance; do not enable live trading on ephemeral or
+horizontally scaled SQLite storage. `PUBLIC_DEMO_MODE=true` continues to block the shared
+personal-data and broker endpoints. Never send broker passwords or API keys to
+the AI assistant.

@@ -41,7 +41,11 @@ export default function Chat() {
     setMessages(prev => [...prev, userMsg]);
     setLoading(true);
     try {
-      const res = await api.chat(msg);
+      const history = messages
+        .slice(1)
+        .slice(-12)
+        .map(({ role, text }) => ({ role, content: text }));
+      const res = await api.chat(msg, history);
       setMessages(prev => [...prev, { role: "assistant", text: res.response, time: new Date().toLocaleTimeString() }]);
     } catch (e: any) {
       setMessages(prev => [...prev, { role: "assistant", text: `❌ Error: ${e.message}`, time: new Date().toLocaleTimeString() }]);
@@ -51,6 +55,11 @@ export default function Chat() {
 
   function renderText(text: string) {
     return text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;")
       .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
       .replace(/\n/g, "<br/>");
   }

@@ -1,372 +1,278 @@
-import React, { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import Layout from "@/components/Layout";
 import { api } from "@/utils/api";
 
-type Field = { key: string; label: string; placeholder?: string; secret?: boolean; required?: boolean };
+type Account = { id: string; email: string };
+type Broker = { name: string; market: string; docsUrl: string };
 
-type BrokerConfig = {
-  name: string;
-  color: string;
-  icon: string;
-  apiName: string;
-  docsUrl: string;
-  fields: Field[];
-};
-
-const BROKERS: BrokerConfig[] = [
-  {
-    name: "Zerodha",
-    color: "#387ed1", icon: "Z",
-    apiName: "Kite Connect",
-    docsUrl: "https://kite.trade/docs/connect/v3/",
-    fields: [
-      { key: "client_id",    label: "Client ID",    placeholder: "Your Zerodha client ID",   required: true },
-      { key: "api_key",      label: "API Key",      placeholder: "Kite Connect API key",     required: true },
-      { key: "api_secret",   label: "API Secret",   placeholder: "Kite Connect API secret",  secret: true, required: true },
-      { key: "redirect_url", label: "Redirect URL", placeholder: "https://yourapp.com/callback" },
-    ],
-  },
-  {
-    name: "Upstox",
-    color: "#7b2fff", icon: "U",
-    apiName: "Upstox API v2",
-    docsUrl: "https://upstox.com/developer/api-documentation/",
-    fields: [
-      { key: "client_id",    label: "Client ID",    placeholder: "Upstox client ID",          required: true },
-      { key: "api_key",      label: "API Key",      placeholder: "Upstox API key",            required: true },
-      { key: "api_secret",   label: "API Secret",   placeholder: "Upstox API secret",         secret: true, required: true },
-      { key: "redirect_url", label: "Redirect URL", placeholder: "https://yourapp.com/callback", required: true },
-    ],
-  },
-  {
-    name: "Angel One",
-    color: "#e94b3c", icon: "A",
-    apiName: "SmartAPI",
-    docsUrl: "https://smartapi.angelbroking.com/docs",
-    fields: [
-      { key: "client_id",   label: "Client ID",       placeholder: "Angel One client ID",     required: true },
-      { key: "api_key",     label: "API Key",         placeholder: "SmartAPI key",            required: true },
-      { key: "api_secret",  label: "MPIN / Password", placeholder: "Trading password",        secret: true, required: true },
-      { key: "totp_secret", label: "TOTP Secret",     placeholder: "Base32 TOTP secret key",  secret: true },
-    ],
-  },
-  {
-    name: "ICICI Direct",
-    color: "#f47920", icon: "I",
-    apiName: "Breeze API",
-    docsUrl: "https://api.icicidirect.com/apiuser/login",
-    fields: [
-      { key: "client_id",  label: "User ID",    placeholder: "ICICI Direct user ID",  required: true },
-      { key: "api_key",    label: "API Key",    placeholder: "Breeze API key",        required: true },
-      { key: "api_secret", label: "API Secret", placeholder: "Breeze API secret",     secret: true, required: true },
-    ],
-  },
-  {
-    name: "HDFC Securities",
-    color: "#004c8f", icon: "H",
-    apiName: "Sky API",
-    docsUrl: "https://www.hdfcsec.com/",
-    fields: [
-      { key: "client_id",  label: "Client ID",  placeholder: "HDFC Sec client ID",  required: true },
-      { key: "api_key",    label: "API Key",    placeholder: "Sky API key",         required: true },
-      { key: "api_secret", label: "API Secret", placeholder: "Sky API secret",      secret: true, required: true },
-    ],
-  },
-  {
-    name: "Kotak Neo",
-    color: "#dc143c", icon: "K",
-    apiName: "Kotak Neo API",
-    docsUrl: "https://developers.kotakneo.com/",
-    fields: [
-      { key: "client_id",  label: "Mobile / User ID", placeholder: "Registered mobile",    required: true },
-      { key: "api_key",    label: "Consumer Key",     placeholder: "Neo consumer key",     required: true },
-      { key: "api_secret", label: "Consumer Secret",  placeholder: "Neo consumer secret",  secret: true, required: true },
-    ],
-  },
-  {
-    name: "5paisa",
-    color: "#1bb55c", icon: "5",
-    apiName: "5paisa API",
-    docsUrl: "https://dev-openapi.5paisa.com/",
-    fields: [
-      { key: "client_id",  label: "Client Code",   placeholder: "5paisa client code",  required: true },
-      { key: "api_key",    label: "App Name / Key", placeholder: "5paisa app key",     required: true },
-      { key: "api_secret", label: "App Secret",    placeholder: "5paisa app secret",   secret: true, required: true },
-    ],
-  },
-  {
-    name: "Fyers",
-    color: "#ff6b35", icon: "F",
-    apiName: "Fyers API v3",
-    docsUrl: "https://myapi.fyers.in/docs/",
-    fields: [
-      { key: "client_id",    label: "Fyers ID",     placeholder: "Your Fyers ID",                       required: true },
-      { key: "api_key",      label: "App ID",       placeholder: "Fyers app ID",                        required: true },
-      { key: "api_secret",   label: "Secret Key",   placeholder: "Fyers secret key",    secret: true,   required: true },
-      { key: "redirect_url", label: "Redirect URL", placeholder: "https://yourapp.com/callback",        required: true },
-    ],
-  },
-  {
-    name: "Dhan",
-    color: "#00a86b", icon: "D",
-    apiName: "Dhan API",
-    docsUrl: "https://dhanhq.co/docs/",
-    fields: [
-      { key: "client_id",  label: "Client ID",  placeholder: "Dhan client ID",   required: true },
-      { key: "api_key",    label: "Access Token", placeholder: "Dhan access token", required: true },
-    ],
-  },
-  {
-    name: "Binance",
-    color: "#f0b90b", icon: "B",
-    apiName: "Binance API",
-    docsUrl: "https://binance-docs.github.io/apidocs/",
-    fields: [
-      { key: "client_id",  label: "Account / UID", placeholder: "Binance account UID",   required: true },
-      { key: "api_key",    label: "API Key",       placeholder: "Binance API key",       required: true },
-      { key: "api_secret", label: "Secret Key",    placeholder: "Binance secret key",    secret: true, required: true },
-    ],
-  },
-  {
-    name: "WazirX",
-    color: "#1a5cff", icon: "W",
-    apiName: "WazirX API",
-    docsUrl: "https://docs.wazirx.com/",
-    fields: [
-      { key: "client_id",  label: "Account Email / ID", placeholder: "WazirX email",       required: true },
-      { key: "api_key",    label: "API Key",            placeholder: "WazirX API key",     required: true },
-      { key: "api_secret", label: "Secret Key",         placeholder: "WazirX secret key",  secret: true, required: true },
-    ],
-  },
-  {
-    name: "Delta Exchange",
-    color: "#00d4aa", icon: "D",
-    apiName: "Delta Exchange API",
-    docsUrl: "https://docs.delta.exchange/",
-    fields: [
-      { key: "client_id",  label: "Account Email / ID", placeholder: "Delta account email",       required: true },
-      { key: "api_key",    label: "API Key",            placeholder: "Delta Exchange API key",    required: true },
-      { key: "api_secret", label: "API Secret",         placeholder: "Delta Exchange API secret", secret: true, required: true },
-    ],
-  },
-  {
-    name: "Vantage",
-    color: "#e63946", icon: "V",
-    apiName: "Vantage Markets API",
-    docsUrl: "https://www.vantagemarkets.com/",
-    fields: [
-      { key: "client_id",  label: "Account ID",   placeholder: "Vantage account ID",  required: true },
-      { key: "api_key",    label: "API Key",      placeholder: "Vantage API key",     required: true },
-      { key: "api_secret", label: "API Secret",   placeholder: "Vantage API secret",  secret: true, required: true },
-    ],
-  },
-  {
-    name: "Exness",
-    color: "#ff6600", icon: "E",
-    apiName: "Exness Partner API",
-    docsUrl: "https://www.exness.com/",
-    fields: [
-      { key: "client_id",  label: "Account ID / Login", placeholder: "Exness account login", required: true },
-      { key: "api_key",    label: "API Key",            placeholder: "Exness API key",       required: true },
-      { key: "api_secret", label: "API Secret",         placeholder: "Exness API secret",    secret: true, required: true },
-    ],
-  },
-  {
-    name: "XM",
-    color: "#e30613", icon: "X",
-    apiName: "XM API",
-    docsUrl: "https://www.xm.com/",
-    fields: [
-      { key: "client_id",  label: "Account ID / Login", placeholder: "XM account login", required: true },
-      { key: "api_key",    label: "API Key",            placeholder: "XM API key",       required: true },
-      { key: "api_secret", label: "API Secret",         placeholder: "XM API secret",    secret: true, required: true },
-    ],
-  },
+const BROKERS: Broker[] = [
+  { name: "Zerodha", market: "Indian stocks", docsUrl: "https://kite.trade/docs/connect/v3/" },
+  { name: "Upstox", market: "Indian stocks", docsUrl: "https://upstox.com/developer/api-documentation/" },
+  { name: "Angel One", market: "Indian stocks", docsUrl: "https://smartapi.angelbroking.com/docs" },
+  { name: "ICICI Direct", market: "Indian stocks", docsUrl: "https://api.icicidirect.com/apiuser/login" },
+  { name: "HDFC Securities", market: "Indian stocks", docsUrl: "https://www.hdfcsec.com/" },
+  { name: "Kotak Neo", market: "Indian stocks", docsUrl: "https://developers.kotakneo.com/" },
+  { name: "5paisa", market: "Indian stocks", docsUrl: "https://dev-openapi.5paisa.com/" },
+  { name: "Fyers", market: "Indian stocks", docsUrl: "https://myapi.fyers.in/docs/" },
+  { name: "Dhan", market: "Indian stocks", docsUrl: "https://dhanhq.co/docs/" },
+  { name: "Binance", market: "Cryptocurrency", docsUrl: "https://developers.binance.com/docs/" },
+  { name: "WazirX", market: "Cryptocurrency", docsUrl: "https://docs.wazirx.com/" },
+  { name: "Delta Exchange", market: "Crypto derivatives", docsUrl: "https://docs.delta.exchange/" },
+  { name: "Vantage", market: "Forex / CFDs", docsUrl: "https://www.vantagemarkets.com/" },
+  { name: "Exness", market: "Forex / CFDs", docsUrl: "https://www.exness.com/" },
+  { name: "XM", market: "Forex / CFDs", docsUrl: "https://www.xm.com/" },
 ];
 
-function mask(s: string) {
-  if (!s || s === "••••••••") return "••••••••";
-  return s.slice(0, 4) + "••••" + s.slice(-2);
+function messageFromError(error: unknown): string {
+  return error instanceof Error ? error.message : "The request failed. Please try again.";
 }
 
 export default function Brokers() {
-  const [connected, setConnected] = useState<any[]>([]);
+  const [account, setAccount] = useState<Account | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [mode, setMode] = useState<"login" | "register" | "forgot">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [selectedBroker, setSelectedBroker] = useState("");
-  const [form, setForm] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
+  const [resetToken, setResetToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
 
-  useEffect(() => { fetchConnected(); }, []);
+  useEffect(() => {
+    let active = true;
+    async function loadAccount() {
+      const params = new URLSearchParams(window.location.search);
+      const verifyToken = params.get("verify");
+      const passwordToken = params.get("reset");
+      if (passwordToken) setResetToken(passwordToken);
 
-  async function fetchConnected() {
-    setLoading(true);
-    try { setConnected(await api.brokersGet()); } catch {}
-    setLoading(false);
-  }
+      try {
+        if (verifyToken) {
+          await api.authVerify(verifyToken);
+          if (!active) return;
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+        const user = await api.authMe();
+        if (active) {
+          setAccount(user);
+          if (verifyToken) setNotice("Email verified. You are signed in.");
+        }
+      } catch (requestError) {
+        if (!active) return;
+        const text = messageFromError(requestError);
+        if (text !== "Sign in to continue." || verifyToken) setError(text);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    }
 
-  function handleBrokerSelect(name: string) {
-    setSelectedBroker(name);
-    setForm({});
+    void loadAccount();
+    return () => { active = false; };
+  }, []);
+
+  async function submitAuth(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
     setError("");
-  }
-
-  async function handleConnect(e: React.FormEvent) {
-    e.preventDefault();
-    const cfg = BROKERS.find(b => b.name === selectedBroker);
-    if (!cfg) return;
-    const missing = cfg.fields.filter(f => f.required && !form[f.key]?.trim());
-    if (missing.length) { setError(`Required: ${missing.map(f => f.label).join(", ")}`); return; }
-    setSaving(true); setError("");
+    setNotice("");
     try {
-      await api.brokerAdd({ broker: cfg.name, ...form });
-      setSelectedBroker("");
-      setForm({});
-      await fetchConnected();
-    } catch (err: any) { setError(err.message || "Failed to connect"); }
-    setSaving(false);
+      if (mode === "register") {
+        const result = await api.authRegister(email, password);
+        setNotice(result.message);
+      } else if (mode === "forgot") {
+        const result = await api.authForgotPassword(email);
+        setNotice(result.message);
+      } else {
+        await api.authLogin(email, password);
+        setAccount(await api.authMe());
+        setPassword("");
+      }
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setBusy(false);
+    }
   }
 
-  async function disconnect(id: number) {
-    try { await api.brokerRemove(id); await fetchConnected(); } catch {}
+  async function resetPassword(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api.authResetPassword(resetToken, password);
+      setNotice(result.message);
+      setResetToken("");
+      setPassword("");
+      setMode("login");
+      window.history.replaceState({}, "", window.location.pathname);
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const cfg = BROKERS.find(b => b.name === selectedBroker) ?? null;
+  async function signOut() {
+    setBusy(true);
+    setError("");
+    try {
+      await api.authLogout();
+      setAccount(null);
+      setNotice("Signed out.");
+    } catch (requestError) {
+      setError(messageFromError(requestError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const selected = BROKERS.find((broker) => broker.name === selectedBroker);
 
   return (
-    <Layout title="My Brokers">
-      <div style={{ maxWidth: 860 }}>
+    <Layout title="Broker selection">
+      <div style={{ maxWidth: 900 }}>
+        <div className="card" style={{ padding: 20, marginBottom: 20, borderColor: "#78350f66" }}>
+          <div className="section-title">Live trading is not enabled yet</div>
+          <p style={{ color: "var(--text-2)", lineHeight: 1.6, marginBottom: 0 }}>
+            Choose a provider to view its official documentation. Live connections and orders will
+            remain unavailable until each provider has a tested, secure integration. Do not enter
+            broker passwords, API keys, or trading codes here.
+          </p>
+        </div>
 
-        {/* Connected accounts */}
-        {!loading && connected.length > 0 && (
-          <div style={{ marginBottom: 28 }}>
-            <div className="section-title" style={{ marginBottom: 12 }}>Connected Accounts</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {connected.map(acc => {
-                const b = BROKERS.find(x => x.name === acc.broker);
-                return (
-                  <div key={acc.id} className="card" style={{
-                    padding: "14px 18px", display: "flex", alignItems: "center", gap: 14,
-                    borderLeft: `3px solid ${b?.color || "var(--gold)"}`,
-                  }}>
-                    <div style={{
-                      width: 38, height: 38, borderRadius: 9, flexShrink: 0,
-                      background: b?.color || "var(--gold)",
-                      display: "flex", alignItems: "center", justifyContent: "center",
-                      fontWeight: 800, fontSize: "1rem", color: "#fff",
-                    }}>
-                      {b?.icon || acc.broker[0]}
-                    </div>
-                    <div style={{ flex: 1 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <span style={{ fontWeight: 700, color: "var(--text-1)" }}>{acc.broker}</span>
-                        <span style={{
-                          fontSize: "0.62rem", fontWeight: 700, padding: "2px 8px", borderRadius: 20,
-                          background: "#14532d44", color: "var(--green)", border: "1px solid #14532d",
-                        }}>● CONNECTED</span>
-                      </div>
-                      <div style={{ fontSize: "0.77rem", color: "var(--text-3)", marginTop: 3, display: "flex", gap: 14, flexWrap: "wrap" }}>
-                        {acc.client_id && <span>Client ID: <strong style={{ color: "var(--text-2)", fontFamily: "monospace" }}>{acc.client_id}</strong></span>}
-                        {acc.api_key   && <span>API Key: <strong style={{ color: "var(--text-2)", fontFamily: "monospace" }}>{mask(acc.api_key)}</strong></span>}
-                        {b && <span>{b.apiName}</span>}
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => disconnect(acc.id)}
-                      className="btn"
-                      style={{ padding: "5px 14px", fontSize: "0.78rem", background: "#7f1d1d22", color: "#fca5a5", border: "1px solid #7f1d1d", borderRadius: 6, flexShrink: 0 }}
-                    >
-                      Disconnect
-                    </button>
-                  </div>
-                );
-              })}
+        <div className="card" style={{ padding: 20, marginBottom: 20 }}>
+          <div className="section-title" style={{ marginBottom: 12 }}>Choose a brokerage</div>
+          <label className="label" htmlFor="broker-select">Provider</label>
+          <select
+            id="broker-select"
+            className="input"
+            value={selectedBroker}
+            onChange={(event) => setSelectedBroker(event.target.value)}
+            style={{ maxWidth: 420 }}
+          >
+            <option value="">Select a provider</option>
+            {BROKERS.map((broker) => (
+              <option key={broker.name} value={broker.name}>
+                {broker.name} · {broker.market}
+              </option>
+            ))}
+          </select>
+          {selected && (
+            <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 16 }}>
+              <div style={{ color: "var(--text-1)", fontWeight: 700 }}>{selected.name}</div>
+              <span style={{ color: "var(--text-3)", fontSize: "0.8rem" }}>{selected.market}</span>
+              <a
+                href={selected.docsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: "var(--gold)", fontSize: "0.8rem" }}
+              >
+                Official site / API docs ↗
+              </a>
             </div>
-          </div>
-        )}
+          )}
+        </div>
 
-        {/* Add broker panel */}
-        <div className="card" style={{ padding: 24 }}>
-          <div className="section-title" style={{ marginBottom: 16 }}>Connect a Broker</div>
-
-          {/* Dropdown */}
-          <div style={{ marginBottom: cfg ? 20 : 0 }}>
-            <label className="label">Select Broker</label>
-            <select
-              className="input"
-              value={selectedBroker}
-              onChange={e => handleBrokerSelect(e.target.value)}
-              style={{ maxWidth: 340 }}
-            >
-              <option value="">— Choose a broker —</option>
-              {BROKERS.map(b => (
-                <option key={b.name} value={b.name}>{b.name}</option>
-              ))}
-            </select>
-          </div>
-
-          {/* Dynamic credential form */}
-          {cfg && (
-            <>
-              {/* Broker header */}
-              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 18, paddingBottom: 14, borderBottom: "1px solid var(--border)" }}>
-                <div style={{
-                  width: 36, height: 36, borderRadius: 8, background: cfg.color,
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  fontWeight: 800, fontSize: "1rem", color: "#fff",
-                }}>
-                  {cfg.icon}
-                </div>
-                <div>
-                  <div style={{ fontWeight: 700, color: "var(--text-1)" }}>{cfg.name}</div>
-                  <div style={{ fontSize: "0.73rem", color: "var(--text-3)" }}>
-                    {cfg.apiName} ·{" "}
-                    <a href={cfg.docsUrl} target="_blank" rel="noopener noreferrer"
-                      style={{ color: "var(--gold)", textDecoration: "none" }}>
-                      API docs ↗
-                    </a>
-                  </div>
+        <div className="card" style={{ padding: 20 }}>
+          {authLoading ? (
+            <div style={{ color: "var(--text-3)" }}>Checking account…</div>
+          ) : account ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+              <div style={{ flex: 1 }}>
+                <div className="section-title">Account</div>
+                <div style={{ color: "var(--text-2)", marginTop: 6 }}>{account.email}</div>
+                <div style={{ color: "var(--text-3)", fontSize: "0.78rem", marginTop: 6 }}>
+                  Your account is ready; broker authorization is not available yet.
                 </div>
               </div>
-
-              <form onSubmit={handleConnect}>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 16 }}>
-                  {cfg.fields.map(field => (
-                    <div key={field.key}>
-                      <label className="label">
-                        {field.label}{field.required && <span style={{ color: "var(--red)", marginLeft: 3 }}>*</span>}
-                      </label>
-                      <input
-                        className="input"
-                        type={field.secret ? "password" : "text"}
-                        placeholder={field.placeholder || ""}
-                        value={form[field.key] || ""}
-                        onChange={e => setForm({ ...form, [field.key]: e.target.value })}
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    </div>
-                  ))}
-                </div>
-
-                {error && <div style={{ color: "var(--red)", fontSize: "0.8rem", marginBottom: 12 }}>{error}</div>}
-
-                <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                  <button className="btn btn-gold" type="submit" disabled={saving} style={{ padding: "8px 28px" }}>
-                    {saving ? <span className="spinner" /> : `Connect ${cfg.name}`}
+              <button className="btn btn-ghost" onClick={signOut} disabled={busy}>
+                Sign out
+              </button>
+            </div>
+          ) : resetToken ? (
+            <>
+              <div className="section-title" style={{ marginBottom: 12 }}>Reset password</div>
+              <form onSubmit={resetPassword} style={{ display: "flex", gap: 10, maxWidth: 600 }}>
+                <input
+                  className="input"
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  minLength={12}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  placeholder="New password (at least 12 characters)"
+                  required
+                />
+                <button className="btn btn-gold" disabled={busy || password.length < 12}>
+                  {busy ? "Saving…" : "Reset"}
+                </button>
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="section-title" style={{ marginBottom: 12 }}>
+                {mode === "register" ? "Create an account" : mode === "forgot" ? "Reset password" : "Sign in"}
+              </div>
+              <form onSubmit={submitAuth} style={{ display: "grid", gap: 10, maxWidth: 520 }}>
+                <input
+                  className="input"
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  autoComplete="email"
+                  placeholder="Email address"
+                  required
+                />
+                {mode !== "forgot" && (
+                  <input
+                    className="input"
+                    type="password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    minLength={mode === "register" ? 12 : undefined}
+                    maxLength={128}
+                    autoComplete={mode === "register" ? "new-password" : "current-password"}
+                    placeholder={mode === "register" ? "Password (at least 12 characters)" : "Password"}
+                    required
+                  />
+                )}
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <button
+                    className="btn btn-gold"
+                    disabled={busy || (mode === "register" && password.length < 12)}
+                  >
+                    {busy ? "Please wait…" : mode === "register" ? "Create account" : mode === "forgot" ? "Send reset link" : "Sign in"}
                   </button>
-                  <button type="button" className="btn btn-ghost" style={{ padding: "8px 18px" }}
-                    onClick={() => { setSelectedBroker(""); setForm({}); setError(""); }}>
-                    Cancel
-                  </button>
+                  {mode === "login" && (
+                    <>
+                      <button type="button" className="btn btn-ghost" onClick={() => setMode("register")}>
+                        Create account
+                      </button>
+                      <button type="button" className="btn btn-ghost" onClick={() => setMode("forgot")}>
+                        Forgot password?
+                      </button>
+                    </>
+                  )}
+                  {mode !== "login" && (
+                    <button type="button" className="btn btn-ghost" onClick={() => setMode("login")}>
+                      Back to sign in
+                    </button>
+                  )}
                 </div>
               </form>
-
-              <div style={{ marginTop: 16, padding: "9px 13px", background: "#78350f22", borderRadius: 7, fontSize: "0.73rem", color: "#fcd34d", border: "1px solid #78350f44" }}>
-                🔒 Credentials are stored locally on this server and never shared externally. Secrets are masked on display.
-              </div>
+              {mode === "register" && (
+                <div style={{ color: "var(--text-3)", fontSize: "0.78rem", marginTop: 10 }}>
+                  If registration is available, check your email for verification instructions.
+                  Existing users can sign in.
+                </div>
+              )}
             </>
           )}
+          {notice && <div role="status" style={{ color: "var(--green)", fontSize: "0.82rem", marginTop: 12 }}>{notice}</div>}
+          {error && <div role="alert" style={{ color: "var(--red)", fontSize: "0.82rem", marginTop: 12 }}>{error}</div>}
         </div>
       </div>
     </Layout>

@@ -1,13 +1,19 @@
+import asyncio
+import hashlib
 import sys
 import os
 import re
 import json
 import sqlite3
 import logging
+import smtplib
 import time
+import uuid
+from email.message import EmailMessage
 from pathlib import Path
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any
+from urllib.parse import quote, urlsplit
 from enum import Enum
 from contextlib import contextmanager
 
@@ -18,9 +24,10 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from auth_security import hash_password, new_token, token_digest, verify_password
 from fastapi import FastAPI, HTTPException, Query, Body, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, validator
 
 # ── logging ──────────────────────────────────────────────────────────────────
@@ -58,6 +65,18 @@ _public_demo_setting = os.getenv("PUBLIC_DEMO_MODE", "true").strip().lower()
 if _public_demo_setting not in {"true", "false"}:
     raise ValueError("PUBLIC_DEMO_MODE must be 'true' or 'false'.")
 PUBLIC_DEMO_MODE = _public_demo_setting == "true"
+_AUTH_COOKIE_NAME = os.getenv("AUTH_COOKIE_NAME", "artha_session").strip() or "artha_session"
+_AUTH_COOKIE_SECURE_SETTING = os.getenv("AUTH_COOKIE_SECURE", "true").strip().lower()
+if _AUTH_COOKIE_SECURE_SETTING not in {"true", "false"}:
+    raise ValueError("AUTH_COOKIE_SECURE must be 'true' or 'false'.")
+_AUTH_COOKIE_SECURE = _AUTH_COOKIE_SECURE_SETTING == "true"
+_AUTH_COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "lax").strip().lower()
+if _AUTH_COOKIE_SAMESITE not in {"lax", "strict", "none"}:
+    raise ValueError("AUTH_COOKIE_SAMESITE must be 'lax', 'strict', or 'none'.")
+if _AUTH_COOKIE_SAMESITE == "none" and not _AUTH_COOKIE_SECURE:
+    raise ValueError("AUTH_COOKIE_SECURE must be true when AUTH_COOKIE_SAMESITE is 'none'.")
+_AUTH_SESSION_SECONDS = 12 * 60 * 60
+_AUTH_TOKEN_SECONDS = 60 * 60
 _PRIVATE_DATA_PATHS = (
     "/api/v1/watchlist",
     "/api/v1/portfolio",
@@ -65,10 +84,44 @@ _PRIVATE_DATA_PATHS = (
     "/api/v1/expenses",
     "/api/v1/budget",
 )
+_UNSCOPED_PRIVATE_DATA_PATHS = (
+    "/api/v1/expenses",
+    "/api/v1/budget",
+)
+
+def _normalize_origin(value: str) -> Optional[str]:
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    if parsed.username or parsed.password or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}".lower()
+
+def _request_origin_allowed(request: Request) -> bool:
+    origin = _normalize_origin(request.headers.get("origin", ""))
+    allowed = {
+        normalized
+        for item in _allow_origins
+        if (normalized := _normalize_origin(item)) is not None
+    }
+    return "*" not in _allow_origins and origin is not None and origin in allowed
 
 @app.middleware("http")
 async def block_private_data_in_public_demo(request: Request, call_next):
     path = request.url.path
+    if any(
+        path == prefix or path.startswith(f"{prefix}/")
+        for prefix in _UNSCOPED_PRIVATE_DATA_PATHS
+    ):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": "Personal finance APIs are disabled until user-level storage is implemented."
+            },
+        )
     if PUBLIC_DEMO_MODE and any(
         path == prefix or path.startswith(f"{prefix}/")
         for prefix in _PRIVATE_DATA_PATHS
@@ -76,6 +129,15 @@ async def block_private_data_in_public_demo(request: Request, call_next):
         return JSONResponse(
             status_code=403,
             content={"detail": "Personal data features are disabled in public demo mode."},
+        )
+    if (
+        request.cookies.get(_AUTH_COOKIE_NAME)
+        and request.method not in {"GET", "HEAD", "OPTIONS"}
+        and not _request_origin_allowed(request)
+    ):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Request origin is not allowed for this session."},
         )
     return await call_next(request)
 
@@ -94,14 +156,18 @@ def cache_set(key: str, value: Any, ttl: int = CACHE_DEFAULT_TTL):
     _cache_ttl[key] = time.time() + ttl
 
 # ── SQLite persistence (Week 5-6: watchlists, portfolio, transactions) ─────────
-DB_PATH = Path(__file__).parent / "finance.db"
+DB_PATH = Path(
+    os.getenv("FINANCE_DB_PATH", "").strip()
+    or (Path(__file__).parent / "finance.db")
+).expanduser()
 
-def get_db():
+def get_db() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     return conn
 
-def init_db():
+def init_db() -> None:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = get_db()
     cur = conn.cursor()
     cur.executescript("""
@@ -139,6 +205,31 @@ def init_db():
             is_active INTEGER DEFAULT 1,
             added_at TEXT DEFAULT (datetime('now'))
         );
+        CREATE TABLE IF NOT EXISTS auth_users (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            email_verified INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS auth_tokens (
+            token_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            purpose TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES auth_users(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            session_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES auth_users(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS auth_rate_limits (
+            bucket TEXT PRIMARY KEY,
+            window_started INTEGER NOT NULL,
+            attempt_count INTEGER NOT NULL
+        );
     """)
     conn.commit()
     # Migrate old schema if needed (add new columns silently)
@@ -150,7 +241,7 @@ def init_db():
         "ALTER TABLE brokers ADD COLUMN totp_secret TEXT DEFAULT ''",
         "ALTER TABLE brokers ADD COLUMN redirect_url TEXT DEFAULT ''",
         "ALTER TABLE brokers ADD COLUMN is_active INTEGER DEFAULT 1",
-        # Per-user scoping (any pre-existing rows are assigned to the dev user)
+        # Legacy rows stay isolated under "dev"; no authenticated user inherits them.
         "ALTER TABLE watchlist    ADD COLUMN user_id TEXT NOT NULL DEFAULT 'dev'",
         "ALTER TABLE portfolio    ADD COLUMN user_id TEXT NOT NULL DEFAULT 'dev'",
         "ALTER TABLE transactions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'dev'",
@@ -166,13 +257,218 @@ def init_db():
 
 
 # ── Per-user identity ────────────────────────────────────────────────────────
-# Uses Replit's injected user header when available. Unauthenticated requests
-# resolve to the demo identity, while public demo mode blocks its private-data APIs.
+def authenticated_user(request: Request) -> Optional[sqlite3.Row]:
+    session_token = request.cookies.get(_AUTH_COOKIE_NAME, "")
+    if not session_token:
+        return None
+    conn = get_db()
+    try:
+        return conn.execute(
+            """SELECT users.id, users.email
+               FROM auth_sessions AS sessions
+               JOIN auth_users AS users ON users.id = sessions.user_id
+               WHERE sessions.session_hash = ?
+                 AND sessions.expires_at > ?
+                 AND users.email_verified = 1""",
+            (token_digest(session_token), int(time.time())),
+        ).fetchone()
+    finally:
+        conn.close()
+
 def current_user_id(request: Request) -> str:
-    uid = request.headers.get("x-replit-user-id", "").strip()
-    return uid or "dev"
+    user = authenticated_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in to access this feature.")
+    return str(user["id"])
 
 init_db()
+
+_DUMMY_PASSWORD_HASH = hash_password("invalid-login-placeholder")
+
+def _normalize_email(value: str) -> str:
+    email = value.strip().lower()
+    if len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    return email
+
+def _validate_new_password(password: str) -> None:
+    try:
+        byte_length = len(password.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise HTTPException(status_code=422, detail="Password contains unsupported characters.") from exc
+    if len(password) < 12 or byte_length > 128:
+        raise HTTPException(
+            status_code=422,
+            detail="Password must be at least 12 characters and no more than 128 bytes.",
+        )
+
+def _auth_frontend_url() -> str:
+    frontend_url = os.getenv("AUTH_FRONTEND_URL", "").strip().rstrip("/")
+    origin = _normalize_origin(frontend_url)
+    if not frontend_url or origin is None or "*" in _allow_origins:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication needs AUTH_FRONTEND_URL and an explicit ALLOWED_ORIGINS value.",
+        )
+    parsed_frontend = urlsplit(frontend_url)
+    if parsed_frontend.scheme != "https" and parsed_frontend.hostname not in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }:
+        raise HTTPException(
+            status_code=503,
+            detail="AUTH_FRONTEND_URL must use HTTPS outside local development.",
+        )
+    if parsed_frontend.scheme == "https" and not _AUTH_COOKIE_SECURE:
+        raise HTTPException(
+            status_code=503,
+            detail="AUTH_COOKIE_SECURE must be true when AUTH_FRONTEND_URL uses HTTPS.",
+        )
+    allowed_origins = {
+        normalized
+        for value in _allow_origins
+        if (normalized := _normalize_origin(value)) is not None
+    }
+    if origin not in allowed_origins:
+        raise HTTPException(
+            status_code=503,
+            detail="AUTH_FRONTEND_URL must match one of the configured ALLOWED_ORIGINS.",
+        )
+    return frontend_url
+
+def _smtp_settings() -> tuple[str, int, str, str, str]:
+    host = os.getenv("SMTP_HOST", "").strip()
+    sender = os.getenv("SMTP_FROM", "").strip()
+    try:
+        port = int(os.getenv("SMTP_PORT", "587"))
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="SMTP_PORT must be a valid port.") from exc
+    username = os.getenv("SMTP_USERNAME", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    if not host or not sender or not 1 <= port <= 65535:
+        raise HTTPException(
+            status_code=503,
+            detail="Email authentication is unavailable until SMTP_HOST and SMTP_FROM are configured.",
+        )
+    if bool(username) != bool(password):
+        raise HTTPException(
+            status_code=503,
+            detail="Configure both SMTP_USERNAME and SMTP_PASSWORD, or leave both blank.",
+        )
+    return host, port, sender, username, password
+
+def _send_auth_email(recipient: str, subject: str, link: str, purpose: str) -> None:
+    host, port, sender, username, password = _smtp_settings()
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = sender
+    message["To"] = recipient
+    action = "verify your email address" if purpose == "verify" else "reset your password"
+    message.set_content(
+        f"Use this link to {action} for Artha:\n\n{link}\n\n"
+        "If you did not request this, you can ignore this email."
+    )
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=10) as server:
+            if username:
+                server.login(username, password)
+            server.send_message(message)
+    else:
+        with smtplib.SMTP(host, port, timeout=10) as server:
+            server.starttls()
+            if username:
+                server.login(username, password)
+            server.send_message(message)
+
+async def _email_auth_token(email: str, token: str, purpose: str) -> None:
+    frontend_url = _auth_frontend_url()
+    subject = "Verify your Artha account" if purpose == "verify" else "Reset your Artha password"
+    query = "verify" if purpose == "verify" else "reset"
+    link = f"{frontend_url}/brokers?{query}={quote(token, safe='')}"
+    try:
+        await asyncio.to_thread(_send_auth_email, email, subject, link, purpose)
+    except (OSError, smtplib.SMTPException) as exc:
+        logger.error("Authentication email delivery failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not send the account email. Check the SMTP configuration and try again.",
+        ) from exc
+
+def _check_auth_rate_limit(request: Request, action: str) -> None:
+    remote_host = request.client.host if request.client else "unknown"
+    bucket = hashlib.sha256(f"{action}:{remote_host}".encode("utf-8")).hexdigest()
+    now = int(time.time())
+    conn = get_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM auth_rate_limits WHERE window_started < ?", (now - 600,))
+        row = conn.execute(
+            "SELECT window_started, attempt_count FROM auth_rate_limits WHERE bucket = ?",
+            (bucket,),
+        ).fetchone()
+        if row is not None and row["window_started"] > now - 300 and row["attempt_count"] >= 10:
+            conn.commit()
+            raise HTTPException(
+                status_code=429,
+                detail="Too many account requests. Wait five minutes and try again.",
+            )
+        if row is None:
+            conn.execute(
+                "INSERT INTO auth_rate_limits (bucket, window_started, attempt_count) VALUES (?, ?, 1)",
+                (bucket, now),
+            )
+        elif row["window_started"] <= now - 300:
+            conn.execute(
+                "UPDATE auth_rate_limits SET window_started = ?, attempt_count = 1 WHERE bucket = ?",
+                (now, bucket),
+            )
+        else:
+            conn.execute(
+                "UPDATE auth_rate_limits SET attempt_count = attempt_count + 1 WHERE bucket = ?",
+                (bucket,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+def _create_auth_token(conn: sqlite3.Connection, user_id: str, purpose: str) -> str:
+    token = new_token()
+    conn.execute(
+        "DELETE FROM auth_tokens WHERE user_id = ? AND purpose = ?",
+        (user_id, purpose),
+    )
+    conn.execute(
+        "INSERT INTO auth_tokens (token_hash, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)",
+        (token_digest(token), user_id, purpose, int(time.time()) + _AUTH_TOKEN_SECONDS),
+    )
+    return token
+
+def _set_auth_cookie(response: Response, session_token: str) -> None:
+    response.set_cookie(
+        key=_AUTH_COOKIE_NAME,
+        value=session_token,
+        max_age=_AUTH_SESSION_SECONDS,
+        httponly=True,
+        secure=_AUTH_COOKIE_SECURE,
+        samesite=_AUTH_COOKIE_SAMESITE,
+        path="/",
+    )
+
+def _create_auth_session(response: Response, user_id: str) -> None:
+    session_token = new_token()
+    now = int(time.time())
+    conn = get_db()
+    try:
+        conn.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (now,))
+        conn.execute(
+            "INSERT INTO auth_sessions (session_hash, user_id, expires_at) VALUES (?, ?, ?)",
+            (token_digest(session_token), user_id, now + _AUTH_SESSION_SECONDS),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    _set_auth_cookie(response, session_token)
 
 # ── yfinance helper (Week 1-2: Indian stock support) ──────────────────────────
 import requests as _requests
@@ -528,23 +824,34 @@ class WatchlistItem(BaseModel):
     symbol: str
     exchange: str = "NSE"
 
-class BrokerAccount(BaseModel):
-    broker: str
-    client_id: Optional[str] = ""
-    api_key: Optional[str] = ""
-    api_secret: Optional[str] = ""
-    totp_secret: Optional[str] = ""
-    redirect_url: Optional[str] = ""
-
 class PortfolioItem(BaseModel):
     symbol: str
     quantity: float
     buy_price: float
     buy_date: str
 
+class ChatTurn(BaseModel):
+    role: str
+    content: str
+
 class ChatRequest(BaseModel):
     message: str
     context: Optional[str] = None
+    history: Optional[List[ChatTurn]] = None
+
+class AuthCredentials(BaseModel):
+    email: str
+    password: str
+
+class AuthEmailRequest(BaseModel):
+    email: str
+
+class AuthTokenRequest(BaseModel):
+    token: str
+
+class PasswordResetRequest(BaseModel):
+    token: str
+    password: str
 
 # ── In-memory stores (personal finance) ──────────────────────────────────────
 expenses_db: Dict = {}
@@ -585,29 +892,214 @@ async def health():
     return {"status": "healthy", "version": "1.0.0", "timestamp": datetime.utcnow().isoformat()}
 
 
-# ── Auth (Replit Auth — read user from proxy headers) ─────────────────────────
+# ── Auth (email/password; sessions are opaque, HttpOnly cookies) ──────────────
+@app.post("/api/v1/auth/register")
+async def auth_register(req: AuthCredentials, request: Request):
+    _check_auth_rate_limit(request, "register")
+    email = _normalize_email(req.email)
+    _validate_new_password(req.password)
+    _auth_frontend_url()
+    _smtp_settings()
+
+    conn = get_db()
+    try:
+        user = conn.execute(
+            "SELECT id, email_verified FROM auth_users WHERE email = ?",
+            (email,),
+        ).fetchone()
+        if user is None:
+            user_id = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO auth_users (id, email, password_hash) VALUES (?, ?, ?)",
+                (user_id, email, hash_password(req.password)),
+            )
+        elif not user["email_verified"]:
+            user_id = str(user["id"])
+            conn.execute(
+                "UPDATE auth_users SET password_hash = ? WHERE id = ?",
+                (hash_password(req.password), user_id),
+            )
+        else:
+            return {
+                "message": (
+                    "If the address can be registered, account instructions will be emailed. "
+                    "Already registered? Sign in."
+                )
+            }
+
+        token = _create_auth_token(conn, user_id, "verify")
+        conn.commit()
+    finally:
+        conn.close()
+
+    await _email_auth_token(email, token, "verify")
+    return {
+        "message": (
+            "If the address can be registered, account instructions will be emailed. "
+            "Already registered? Sign in."
+        )
+    }
+
+@app.post("/api/v1/auth/verify")
+async def auth_verify(req: AuthTokenRequest, request: Request, response: Response):
+    _check_auth_rate_limit(request, "verify")
+    if not req.token or len(req.token) > 128:
+        raise HTTPException(status_code=400, detail="This verification link is invalid or expired.")
+
+    conn = get_db()
+    try:
+        row = conn.execute(
+            """SELECT users.id
+               FROM auth_tokens AS tokens
+               JOIN auth_users AS users ON users.id = tokens.user_id
+               WHERE tokens.token_hash = ? AND tokens.purpose = 'verify'
+                 AND tokens.expires_at > ?""",
+            (token_digest(req.token), int(time.time())),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=400, detail="This verification link is invalid or expired.")
+        user_id = str(row["id"])
+        conn.execute("UPDATE auth_users SET email_verified = 1 WHERE id = ?", (user_id,))
+        conn.execute(
+            "DELETE FROM auth_tokens WHERE token_hash = ?",
+            (token_digest(req.token),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    _create_auth_session(response, user_id)
+    return {"message": "Email verified.", "user": {"id": user_id}}
+
+@app.post("/api/v1/auth/login")
+async def auth_login(req: AuthCredentials, request: Request, response: Response):
+    _check_auth_rate_limit(request, "login")
+    email = _normalize_email(req.email)
+    try:
+        password_size = len(req.password.encode("utf-8"))
+    except UnicodeEncodeError:
+        password_size = 129
+    if password_size > 128:
+        raise HTTPException(
+            status_code=401,
+            detail="Email/password is incorrect or the email has not been verified.",
+        )
+    conn = get_db()
+    try:
+        user = conn.execute(
+            "SELECT id, email, password_hash, email_verified FROM auth_users WHERE email = ?",
+            (email,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    password_hash = user["password_hash"] if user is not None else _DUMMY_PASSWORD_HASH
+    valid_password = verify_password(req.password, password_hash)
+    if user is None or not valid_password or not user["email_verified"]:
+        raise HTTPException(
+            status_code=401,
+            detail="Email/password is incorrect or the email has not been verified.",
+        )
+
+    _create_auth_session(response, str(user["id"]))
+    return {"user": {"id": str(user["id"]), "email": str(user["email"])}}
+
+@app.post("/api/v1/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    session_token = request.cookies.get(_AUTH_COOKIE_NAME, "")
+    if session_token:
+        conn = get_db()
+        try:
+            conn.execute(
+                "DELETE FROM auth_sessions WHERE session_hash = ?",
+                (token_digest(session_token),),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    response.delete_cookie(
+        key=_AUTH_COOKIE_NAME,
+        path="/",
+        secure=_AUTH_COOKIE_SECURE,
+        httponly=True,
+        samesite=_AUTH_COOKIE_SAMESITE,
+    )
+    return {"message": "Signed out."}
+
 @app.get("/api/v1/auth/me")
 async def auth_me(request: Request):
-    """
-    Returns the current logged-in user (via Replit Auth proxy headers).
-    Frontend uses this to gate access. Returns 401 when not authenticated.
-    """
-    user_id = request.headers.get("x-replit-user-id", "")
-    user_name = request.headers.get("x-replit-user-name", "")
-    user_roles = request.headers.get("x-replit-user-roles", "")
-    user_url = request.headers.get("x-replit-user-url", "")
-    user_bio = request.headers.get("x-replit-user-bio", "")
-    user_profile_image = request.headers.get("x-replit-user-profile-image", "")
-    if not user_id or not user_name:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    return {
-        "id": user_id,
-        "name": user_name,
-        "roles": [r for r in user_roles.split(",") if r],
-        "url": user_url,
-        "bio": user_bio,
-        "profile_image": user_profile_image,
-    }
+    user = authenticated_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in to continue.")
+    return {"id": str(user["id"]), "email": str(user["email"])}
+
+@app.post("/api/v1/auth/password/forgot")
+async def auth_forgot_password(req: AuthEmailRequest, request: Request):
+    _check_auth_rate_limit(request, "forgot-password")
+    email = _normalize_email(req.email)
+    _auth_frontend_url()
+    _smtp_settings()
+
+    conn = get_db()
+    try:
+        user = conn.execute(
+            "SELECT id FROM auth_users WHERE email = ? AND email_verified = 1",
+            (email,),
+        ).fetchone()
+        if user is not None:
+            token = _create_auth_token(conn, str(user["id"]), "reset")
+            conn.commit()
+        else:
+            token = None
+    finally:
+        conn.close()
+
+    if token is not None:
+        await _email_auth_token(email, token, "reset")
+    return {"message": "If a verified account exists, a password reset email will be sent."}
+
+@app.post("/api/v1/auth/password/reset")
+async def auth_reset_password(
+    req: PasswordResetRequest,
+    request: Request,
+    response: Response,
+):
+    _check_auth_rate_limit(request, "reset-password")
+    _validate_new_password(req.password)
+    if not req.token or len(req.token) > 128:
+        raise HTTPException(status_code=400, detail="This reset link is invalid or expired.")
+
+    conn = get_db()
+    try:
+        row = conn.execute(
+            """SELECT users.id
+               FROM auth_tokens AS tokens
+               JOIN auth_users AS users ON users.id = tokens.user_id
+               WHERE tokens.token_hash = ? AND tokens.purpose = 'reset'
+                 AND tokens.expires_at > ? AND users.email_verified = 1""",
+            (token_digest(req.token), int(time.time())),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=400, detail="This reset link is invalid or expired.")
+        user_id = str(row["id"])
+        conn.execute(
+            "UPDATE auth_users SET password_hash = ? WHERE id = ?",
+            (hash_password(req.password), user_id),
+        )
+        conn.execute("DELETE FROM auth_tokens WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    response.delete_cookie(
+        key=_AUTH_COOKIE_NAME,
+        path="/",
+        secure=_AUTH_COOKIE_SECURE,
+        httponly=True,
+        samesite=_AUTH_COOKIE_SAMESITE,
+    )
+    return {"message": "Password reset. Sign in with your new password."}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1074,55 +1566,25 @@ async def remove_from_portfolio(item_id: int, request: Request):
 
 # --- Brokers -------------------------------------------------------------------
 @app.get("/api/v1/brokers")
-async def get_brokers(request: Request):
-    uid = current_user_id(request)
-    conn = get_db()
-    rows = conn.execute(
-        "SELECT * FROM brokers WHERE user_id = ? ORDER BY added_at DESC",
-        (uid,),
-    ).fetchall()
-    conn.close()
-    result = []
-    for r in rows:
-        d = dict(r)
-        # Mask secrets before sending to frontend
-        if d.get("api_secret"):
-            d["api_secret"] = "••••••••"
-        if d.get("totp_secret"):
-            d["totp_secret"] = "••••••••"
-        result.append(d)
-    return result
+async def get_brokers():
+    raise HTTPException(
+        status_code=503,
+        detail="Broker connections are unavailable until secure broker-specific integrations are ready.",
+    )
 
 @app.post("/api/v1/brokers/add")
-async def add_broker(item: BrokerAccount, request: Request):
-    uid = current_user_id(request)
-    conn = get_db()
-    try:
-        cur = conn.execute(
-            """INSERT INTO brokers (broker, client_id, api_key, api_secret, totp_secret, redirect_url, user_id)
-               VALUES (?,?,?,?,?,?,?)""",
-            (item.broker.strip(), item.client_id or "", item.api_key or "",
-             item.api_secret or "", item.totp_secret or "", item.redirect_url or "", uid),
-        )
-        conn.commit()
-        row_id = cur.lastrowid
-    finally:
-        conn.close()
-    return {"status": "connected", "id": row_id}
+async def add_broker():
+    raise HTTPException(
+        status_code=503,
+        detail="Broker credentials are not accepted until secure broker-specific integrations are ready.",
+    )
 
 @app.delete("/api/v1/brokers/{broker_id}")
 async def remove_broker(broker_id: int, request: Request):
-    uid = current_user_id(request)
-    conn = get_db()
-    try:
-        conn.execute(
-            "DELETE FROM brokers WHERE id = ? AND user_id = ?",
-            (broker_id, uid),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    return {"status": "disconnected", "id": broker_id}
+    raise HTTPException(
+        status_code=503,
+        detail="Broker connections are unavailable until secure broker-specific integrations are ready.",
+    )
 
 
 # --- SIP Calculator (Week 5-6) -----------------------------------------------
@@ -1320,8 +1782,39 @@ Format responses with headers and bullet points for readability."""
 async def chat_query(req: ChatRequest):
     """AI assistant. Prefer Gemini, then Claude, then the rule-based fallback."""
     user_msg = req.message.strip()
-    if not user_msg:
-        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    if not user_msg or len(user_msg) > 2000:
+        raise HTTPException(
+            status_code=400,
+            detail="Message must contain between 1 and 2,000 characters.",
+        )
+
+    history = req.history or []
+    if len(history) > 12:
+        raise HTTPException(status_code=400, detail="Chat history is limited to 12 messages.")
+    history_messages = []
+    history_length = len(user_msg)
+    expected_role = "user"
+    for turn in history:
+        content = turn.content.strip()
+        if (
+            turn.role != expected_role
+            or not content
+            or len(content) > 2000
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Chat history must contain alternating user and assistant messages of up to 2,000 characters.",
+            )
+        history_messages.append({"role": turn.role, "content": content})
+        history_length += len(content)
+        expected_role = "assistant" if expected_role == "user" else "user"
+    if history and (expected_role != "user" or history_length > 10_000):
+        raise HTTPException(
+            status_code=400,
+            detail="Chat history must end with an assistant message and stay under 10,000 characters.",
+        )
+    if req.context and len(req.context) > 2000:
+        raise HTTPException(status_code=400, detail="Context is limited to 2,000 characters.")
 
     gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if gemini_api_key:
@@ -1330,11 +1823,19 @@ async def chat_query(req: ChatRequest):
             raise HTTPException(status_code=500, detail="GEMINI_MODEL contains invalid characters.")
 
         prompt = user_msg
-        if req.context:
+        if req.context and not history_messages:
             prompt = f"Context: {req.context}\n\nQuestion: {user_msg}"
+        gemini_contents = [
+            {
+                "role": "model" if turn["role"] == "assistant" else "user",
+                "parts": [{"text": turn["content"]}],
+            }
+            for turn in history_messages
+        ]
+        gemini_contents.append({"role": "user", "parts": [{"text": prompt}]})
         payload = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "contents": gemini_contents,
             "generationConfig": {"maxOutputTokens": 1024},
         }
         try:
@@ -1425,9 +1926,14 @@ async def chat_query(req: ChatRequest):
         try:
             from anthropic import Anthropic
             client = Anthropic(api_key=claude_api_key)
-            messages = [{"role": "user", "content": user_msg}]
-            if req.context:
-                messages[0]["content"] = f"Context: {req.context}\n\nQuestion: {user_msg}"
+            messages = [
+                {"role": turn["role"], "content": turn["content"]}
+                for turn in history_messages
+            ]
+            prompt = user_msg
+            if req.context and not history_messages:
+                prompt = f"Context: {req.context}\n\nQuestion: {user_msg}"
+            messages.append({"role": "user", "content": prompt})
             response = client.messages.create(
                 model="claude-3-5-sonnet-20241022",
                 max_tokens=1024,
