@@ -4,6 +4,7 @@ import { api } from "@/utils/api";
 
 type Account = { id: string; email: string };
 type Broker = { name: string; market: string; docsUrl: string };
+type UpstoxStatus = Awaited<ReturnType<typeof api.brokerUpstoxStatus>>;
 
 const BROKERS: Broker[] = [
   { name: "Zerodha", market: "Indian stocks", docsUrl: "https://kite.trade/docs/connect/v3/" },
@@ -38,6 +39,9 @@ export default function Brokers() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [upstoxStatus, setUpstoxStatus] = useState<UpstoxStatus | null>(null);
+  const [upstoxLoading, setUpstoxLoading] = useState(false);
+  const [upstoxError, setUpstoxError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -45,7 +49,16 @@ export default function Brokers() {
       const params = new URLSearchParams(window.location.search);
       const verifyToken = params.get("verify");
       const passwordToken = params.get("reset");
+      const upstoxResult = params.get("upstox");
       if (passwordToken) setResetToken(passwordToken);
+      if (upstoxResult) setSelectedBroker("Upstox");
+      if (upstoxResult === "connected") {
+        setNotice("Upstox account connected securely.");
+        window.history.replaceState({}, "", window.location.pathname);
+      } else if (upstoxResult === "failed") {
+        setError("Upstox authorization failed or expired. Please try connecting again.");
+        window.history.replaceState({}, "", window.location.pathname);
+      }
 
       try {
         if (verifyToken) {
@@ -70,6 +83,29 @@ export default function Brokers() {
     void loadAccount();
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!account) {
+      setUpstoxStatus(null);
+      return;
+    }
+
+    let active = true;
+    setUpstoxLoading(true);
+    setUpstoxError("");
+    api.brokerUpstoxStatus()
+      .then((status) => {
+        if (active) setUpstoxStatus(status);
+      })
+      .catch((requestError: unknown) => {
+        if (active) setUpstoxError(messageFromError(requestError));
+      })
+      .finally(() => {
+        if (active) setUpstoxLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [account]);
 
   async function submitAuth(event: React.FormEvent) {
     event.preventDefault();
@@ -128,6 +164,32 @@ export default function Brokers() {
     }
   }
 
+  async function connectUpstox() {
+    setBusy(true);
+    setUpstoxError("");
+    try {
+      const result = await api.brokerUpstoxConnect();
+      window.location.assign(result.authorization_url);
+    } catch (requestError) {
+      setUpstoxError(messageFromError(requestError));
+      setBusy(false);
+    }
+  }
+
+  async function disconnectUpstox() {
+    setBusy(true);
+    setUpstoxError("");
+    try {
+      const result = await api.brokerUpstoxDisconnect();
+      setNotice(result.message);
+      setUpstoxStatus(await api.brokerUpstoxStatus());
+    } catch (requestError) {
+      setUpstoxError(messageFromError(requestError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const selected = BROKERS.find((broker) => broker.name === selectedBroker);
 
   return (
@@ -136,9 +198,9 @@ export default function Brokers() {
         <div className="card" style={{ padding: 20, marginBottom: 20, borderColor: "#78350f66" }}>
           <div className="section-title">Live trading is not enabled yet</div>
           <p style={{ color: "var(--text-2)", lineHeight: 1.6, marginBottom: 0 }}>
-            Choose a provider to view its official documentation. Live connections and orders will
-            remain unavailable until each provider has a tested, secure integration. Do not enter
-            broker passwords, API keys, or trading codes here.
+            Upstox account authorization is available. Live orders are disabled, and the other
+            providers are not connected yet. Do not enter broker passwords, API keys, or trading
+            codes in this app.
           </p>
         </div>
 
@@ -175,6 +237,63 @@ export default function Brokers() {
           )}
         </div>
 
+        {selectedBroker === "Upstox" && (
+          <div className="card" style={{ padding: 20, marginBottom: 20 }}>
+            <div className="section-title" style={{ marginBottom: 8 }}>Upstox connection</div>
+            {!account ? (
+              <p style={{ color: "var(--text-2)", marginBottom: 0 }}>
+                Sign in to securely authorize your Upstox account.
+              </p>
+            ) : upstoxLoading ? (
+              <div style={{ color: "var(--text-3)" }}>Checking Upstox connection…</div>
+            ) : (
+              <>
+                <p style={{ color: "var(--text-2)", lineHeight: 1.6 }}>
+                  {upstoxStatus?.connected
+                    ? upstoxStatus.expired
+                      ? `Connected account ${upstoxStatus.account}; its access token has expired. Reconnect to refresh authorization.`
+                      : `Connected account ${upstoxStatus.account}.`
+                    : "Authorize through Upstox. Artha stores the returned access token encrypted on the API server."}
+                </p>
+                <div style={{ color: "var(--text-3)", fontSize: "0.82rem", marginBottom: 12 }}>
+                  {upstoxStatus
+                    ? `Live orders are disabled. Configured per-order cap: ₹${upstoxStatus.max_order_value_inr.toLocaleString("en-IN")}.`
+                    : "Live orders are disabled. The configured cap could not be loaded."}
+                </div>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <button
+                    className="btn btn-gold"
+                    onClick={connectUpstox}
+                    disabled={busy || upstoxLoading}
+                  >
+                    {upstoxStatus?.connected ? "Reconnect Upstox" : "Connect Upstox"}
+                  </button>
+                  {upstoxStatus?.connected && (
+                    <button
+                      className="btn btn-ghost"
+                      onClick={disconnectUpstox}
+                      disabled={busy}
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+            {upstoxError && (
+              <div role="alert" style={{ color: "var(--red)", fontSize: "0.82rem", marginTop: 12 }}>
+                {upstoxError}
+              </div>
+            )}
+          </div>
+        )}
+
+        {selectedBroker && selectedBroker !== "Upstox" && (
+          <div className="card" style={{ padding: 20, marginBottom: 20, color: "var(--text-2)" }}>
+            {selectedBroker} integration is not available yet. No credentials are collected or stored.
+          </div>
+        )}
+
         <div className="card" style={{ padding: 20 }}>
           {authLoading ? (
             <div style={{ color: "var(--text-3)" }}>Checking account…</div>
@@ -184,7 +303,7 @@ export default function Brokers() {
                 <div className="section-title">Account</div>
                 <div style={{ color: "var(--text-2)", marginTop: 6 }}>{account.email}</div>
                 <div style={{ color: "var(--text-3)", fontSize: "0.78rem", marginTop: 6 }}>
-                  Your account is ready; broker authorization is not available yet.
+                  Your account protects broker authorization data. Orders remain disabled.
                 </div>
               </div>
               <button className="btn btn-ghost" onClick={signOut} disabled={busy}>

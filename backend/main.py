@@ -11,13 +11,14 @@ import time
 import uuid
 from email.message import EmailMessage
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Dict, Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from enum import Enum
 from contextlib import contextmanager
 
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -27,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from auth_security import hash_password, new_token, token_digest, verify_password
 from fastapi import FastAPI, HTTPException, Query, Body, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, validator
 
 # ── logging ──────────────────────────────────────────────────────────────────
@@ -122,7 +123,8 @@ async def block_private_data_in_public_demo(request: Request, call_next):
                 "detail": "Personal finance APIs are disabled until user-level storage is implemented."
             },
         )
-    if PUBLIC_DEMO_MODE and any(
+    is_upstox_route = path.startswith("/api/v1/brokers/upstox/")
+    if PUBLIC_DEMO_MODE and not is_upstox_route and any(
         path == prefix or path.startswith(f"{prefix}/")
         for prefix in _PRIVATE_DATA_PATHS
     ):
@@ -229,6 +231,18 @@ def init_db() -> None:
             bucket TEXT PRIMARY KEY,
             window_started INTEGER NOT NULL,
             attempt_count INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS broker_connections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL,
+            broker TEXT NOT NULL,
+            broker_user_id TEXT NOT NULL,
+            token_ciphertext TEXT NOT NULL,
+            token_expires_at INTEGER NOT NULL,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            UNIQUE(user_id, broker),
+            FOREIGN KEY (user_id) REFERENCES auth_users(id) ON DELETE CASCADE
         );
     """)
     conn.commit()
@@ -469,6 +483,119 @@ def _create_auth_session(response: Response, user_id: str) -> None:
     finally:
         conn.close()
     _set_auth_cookie(response, session_token)
+
+def _broker_token_cipher() -> Fernet:
+    key = os.getenv("BROKER_TOKEN_ENCRYPTION_KEY", "").strip()
+    if not key:
+        raise HTTPException(
+            status_code=503,
+            detail="Broker connections are unavailable until token encryption is configured.",
+        )
+    try:
+        return Fernet(key.encode("ascii"))
+    except (ValueError, UnicodeEncodeError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="BROKER_TOKEN_ENCRYPTION_KEY is invalid; configure a Fernet key.",
+        ) from exc
+
+def _encrypt_broker_token(token: str) -> str:
+    return _broker_token_cipher().encrypt(token.encode("utf-8")).decode("ascii")
+
+def _decrypt_broker_token(ciphertext: str) -> str:
+    try:
+        return _broker_token_cipher().decrypt(ciphertext.encode("ascii")).decode("utf-8")
+    except (InvalidToken, UnicodeDecodeError, UnicodeEncodeError) as exc:
+        logger.error("Stored broker token could not be decrypted.")
+        raise HTTPException(
+            status_code=503,
+            detail="Stored broker authorization is unavailable; reconnect the account.",
+        ) from exc
+
+def _upstox_config() -> tuple[str, str, str]:
+    client_id = os.getenv("UPSTOX_CLIENT_ID", "").strip()
+    client_secret = os.getenv("UPSTOX_CLIENT_SECRET", "").strip()
+    redirect_uri = os.getenv("UPSTOX_REDIRECT_URI", "").strip()
+    try:
+        parsed = urlsplit(redirect_uri)
+        parsed.port
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Configure the Upstox app credentials and a valid callback URL.",
+        ) from exc
+    if (
+        not client_id
+        or not client_secret
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.path != "/api/v1/brokers/upstox/callback"
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="Configure the Upstox app credentials and its exact callback URL.",
+        )
+    if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise HTTPException(
+            status_code=503,
+            detail="UPSTOX_REDIRECT_URI must use HTTPS outside local development.",
+        )
+    return client_id, client_secret, redirect_uri
+
+def _upstox_token_expiry() -> int:
+    india_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    expiry = india_now.replace(hour=3, minute=30, second=0, microsecond=0)
+    if india_now >= expiry:
+        expiry += timedelta(days=1)
+    return int(expiry.timestamp())
+
+def _upstox_max_order_value() -> int:
+    value = os.getenv("UPSTOX_MAX_ORDER_VALUE_INR", "0").strip()
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="UPSTOX_MAX_ORDER_VALUE_INR must be a non-negative integer.",
+        ) from exc
+    if limit < 0:
+        raise HTTPException(
+            status_code=503,
+            detail="UPSTOX_MAX_ORDER_VALUE_INR must be a non-negative integer.",
+        )
+    return limit
+
+def _upstox_frontend_redirect(result: str) -> RedirectResponse:
+    frontend = _auth_frontend_url()
+    return RedirectResponse(
+        url=f"{frontend}/brokers?upstox={quote(result, safe='')}",
+        status_code=303,
+    )
+
+def _consume_upstox_state(state: str) -> Optional[str]:
+    conn = get_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT user_id FROM auth_tokens
+               WHERE token_hash = ? AND purpose = 'upstox_oauth' AND expires_at > ?""",
+            (token_digest(state), int(time.time())),
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        conn.execute(
+            "DELETE FROM auth_tokens WHERE token_hash = ?",
+            (token_digest(state),),
+        )
+        conn.commit()
+        return str(row["user_id"])
+    finally:
+        conn.close()
 
 # ── yfinance helper (Week 1-2: Indian stock support) ──────────────────────────
 import requests as _requests
@@ -1585,6 +1712,167 @@ async def remove_broker(broker_id: int, request: Request):
         status_code=503,
         detail="Broker connections are unavailable until secure broker-specific integrations are ready.",
     )
+
+@app.post("/api/v1/brokers/upstox/connect")
+async def upstox_connect(request: Request):
+    user_id = current_user_id(request)
+    client_id, _, redirect_uri = _upstox_config()
+    _broker_token_cipher()
+    _check_auth_rate_limit(request, "upstox-connect")
+
+    state = new_token()
+    conn = get_db()
+    try:
+        conn.execute(
+            "DELETE FROM auth_tokens WHERE user_id = ? AND purpose = 'upstox_oauth'",
+            (user_id,),
+        )
+        conn.execute(
+            "INSERT INTO auth_tokens (token_hash, user_id, purpose, expires_at) VALUES (?, ?, ?, ?)",
+            (token_digest(state), user_id, "upstox_oauth", int(time.time()) + 600),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    authorization_url = "https://api.upstox.com/v2/login/authorization/dialog?" + urlencode(
+        {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "state": state,
+        }
+    )
+    return {"authorization_url": authorization_url}
+
+@app.get("/api/v1/brokers/upstox/callback", include_in_schema=False)
+async def upstox_callback(
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+):
+    if not state or len(state) > 128:
+        return _upstox_frontend_redirect("failed")
+    user_id = _consume_upstox_state(state)
+    if user_id is None or error or not code or len(code) > 4096:
+        return _upstox_frontend_redirect("failed")
+
+    client_id, client_secret, redirect_uri = _upstox_config()
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.post(
+                "https://api.upstox.com/v2/login/authorization/token",
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                data={
+                    "code": code,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "redirect_uri": redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+            )
+    except httpx.RequestError as exc:
+        logger.warning("Upstox token exchange failed: %s", type(exc).__name__)
+        return _upstox_frontend_redirect("failed")
+
+    if response.is_error:
+        logger.warning("Upstox token exchange returned HTTP %s.", response.status_code)
+        return _upstox_frontend_redirect("failed")
+    try:
+        token_data = response.json()
+    except ValueError:
+        logger.warning("Upstox token exchange returned invalid JSON.")
+        return _upstox_frontend_redirect("failed")
+    if not isinstance(token_data, dict):
+        return _upstox_frontend_redirect("failed")
+
+    access_token = token_data.get("access_token")
+    broker_user_id = token_data.get("user_id")
+    if (
+        not isinstance(access_token, str)
+        or not access_token
+        or len(access_token) > 8192
+        or not access_token.isascii()
+        or not isinstance(broker_user_id, str)
+        or not broker_user_id
+        or len(broker_user_id) > 128
+    ):
+        logger.warning("Upstox token response omitted required account fields.")
+        return _upstox_frontend_redirect("failed")
+
+    ciphertext = _encrypt_broker_token(access_token)
+    conn = get_db()
+    try:
+        conn.execute(
+            """INSERT INTO broker_connections
+               (user_id, broker, broker_user_id, token_ciphertext, token_expires_at)
+               VALUES (?, 'Upstox', ?, ?, ?)
+               ON CONFLICT(user_id, broker) DO UPDATE SET
+                   broker_user_id = excluded.broker_user_id,
+                   token_ciphertext = excluded.token_ciphertext,
+                   token_expires_at = excluded.token_expires_at,
+                   updated_at = datetime('now')""",
+            (user_id, broker_user_id, ciphertext, _upstox_token_expiry()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return _upstox_frontend_redirect("connected")
+
+@app.get("/api/v1/brokers/upstox/status")
+async def upstox_status(request: Request):
+    user_id = current_user_id(request)
+    conn = get_db()
+    try:
+        row = conn.execute(
+            """SELECT broker_user_id, token_expires_at
+               FROM broker_connections WHERE user_id = ? AND broker = 'Upstox'""",
+            (user_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        return {
+            "connected": False,
+            "expired": False,
+            "account": None,
+            "token_expires_at": None,
+            "max_order_value_inr": _upstox_max_order_value(),
+            "live_orders_enabled": False,
+        }
+    broker_user_id = str(row["broker_user_id"])
+    masked_account = f"••••{broker_user_id[-4:]}" if len(broker_user_id) > 4 else "••••"
+    return {
+        "connected": True,
+        "expired": int(row["token_expires_at"]) <= int(time.time()),
+        "account": masked_account,
+        "token_expires_at": int(row["token_expires_at"]),
+        "max_order_value_inr": _upstox_max_order_value(),
+        "live_orders_enabled": False,
+    }
+
+@app.delete("/api/v1/brokers/upstox/disconnect")
+async def upstox_disconnect(request: Request):
+    user_id = current_user_id(request)
+    conn = get_db()
+    try:
+        conn.execute(
+            "DELETE FROM broker_connections WHERE user_id = ? AND broker = 'Upstox'",
+            (user_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "message": (
+            "The saved Upstox token was removed from Artha. It may remain valid with Upstox "
+            "until its normal expiry."
+        )
+    }
 
 
 # --- SIP Calculator (Week 5-6) -----------------------------------------------

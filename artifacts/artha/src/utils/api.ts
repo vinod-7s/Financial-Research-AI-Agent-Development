@@ -38,6 +38,15 @@ type BudgetRecord = {
 
 type StoredExpenseRecord = ExpenseRecord & { expense_id: string };
 
+type UpstoxStatus = {
+  connected: boolean;
+  expired: boolean;
+  account: string | null;
+  token_expires_at: number | null;
+  max_order_value_inr: number;
+  live_orders_enabled: boolean;
+};
+
 const STORAGE_KEYS = {
   watchlist: "artha:public-demo:watchlist",
   portfolio: "artha:public-demo:portfolio",
@@ -340,6 +349,23 @@ export const api = {
     req("/api/v1/auth/password/forgot", "POST", { email }, "include"),
   authResetPassword: (token: string, password: string) =>
     req("/api/v1/auth/password/reset", "POST", { token, password }, "include"),
+
+  brokerUpstoxStatus: () =>
+    req<UpstoxStatus>("/api/v1/brokers/upstox/status", "GET", undefined, "include"),
+  brokerUpstoxConnect: () =>
+    req<{ authorization_url: string }>(
+      "/api/v1/brokers/upstox/connect",
+      "POST",
+      {},
+      "include",
+    ),
+  brokerUpstoxDisconnect: () =>
+    req<{ message: string }>(
+      "/api/v1/brokers/upstox/disconnect",
+      "DELETE",
+      undefined,
+      "include",
+    ),
 
   // Chat (Week 6-8)
   chat: (message: string, history: { role: "user" | "assistant"; content: string }[] = []) =>

@@ -47,6 +47,30 @@ class MockGeminiClient:
         self.payload = json
         return MockGeminiResponse()
 
+class MockUpstoxResponse:
+    is_error = False
+    status_code = 200
+
+    @staticmethod
+    def json():
+        return {"access_token": "upstox-secret-token", "user_id": "account-12345"}
+
+class MockUpstoxClient:
+    def __init__(self):
+        self.url = None
+        self.request_data = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def post(self, url, **kwargs):
+        self.url = url
+        self.request_data = kwargs
+        return MockUpstoxResponse()
+
 
 class AuthApiTests(unittest.TestCase):
     def setUp(self):
@@ -167,6 +191,129 @@ class AuthApiTests(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(count, 0)
+
+    def test_upstox_oauth_state_is_one_time_and_token_is_encrypted(self):
+        client = self.create_verified_user(
+            TestClient(main.app, base_url="http://localhost"),
+            "upstox-" + os.urandom(4).hex() + "@example.test",
+        )
+        encryption_key = main.Fernet.generate_key().decode("ascii")
+        upstox_env = {
+            "UPSTOX_CLIENT_ID": "test-client",
+            "UPSTOX_CLIENT_SECRET": "test-client-secret",
+            "UPSTOX_REDIRECT_URI": "http://localhost/api/v1/brokers/upstox/callback",
+            "BROKER_TOKEN_ENCRYPTION_KEY": encryption_key,
+            "UPSTOX_MAX_ORDER_VALUE_INR": "0",
+        }
+
+        with patch.dict(os.environ, upstox_env):
+            start = client.post(
+                "/api/v1/brokers/upstox/connect",
+                headers=self.origin,
+            )
+            self.assertEqual(start.status_code, 200, start.text)
+            authorization = urlsplit(start.json()["authorization_url"])
+            self.assertEqual(
+                authorization.netloc,
+                "api.upstox.com",
+            )
+            state = parse_qs(authorization.query)["state"][0]
+
+            mock_client = MockUpstoxClient()
+            with patch("main.httpx.AsyncClient", return_value=mock_client):
+                callback = client.get(
+                    "/api/v1/brokers/upstox/callback",
+                    params={"code": "single-use-code", "state": state},
+                    follow_redirects=False,
+                )
+            self.assertEqual(callback.status_code, 303)
+            self.assertEqual(
+                callback.headers["location"],
+                "http://localhost/brokers?upstox=connected",
+            )
+            self.assertEqual(
+                mock_client.url,
+                "https://api.upstox.com/v2/login/authorization/token",
+            )
+            self.assertEqual(
+                mock_client.request_data["data"]["client_secret"],
+                "test-client-secret",
+            )
+
+            conn = main.get_db()
+            try:
+                row = conn.execute(
+                    """SELECT token_ciphertext, token_expires_at
+                       FROM broker_connections WHERE broker = 'Upstox'"""
+                ).fetchone()
+            finally:
+                conn.close()
+            self.assertIsNotNone(row)
+            self.assertNotIn("upstox-secret-token", row["token_ciphertext"])
+            self.assertEqual(
+                main._decrypt_broker_token(row["token_ciphertext"]),
+                "upstox-secret-token",
+            )
+
+            status = client.get("/api/v1/brokers/upstox/status")
+            self.assertEqual(status.status_code, 200, status.text)
+            self.assertTrue(status.json()["connected"])
+            self.assertFalse(status.json()["expired"])
+            self.assertEqual(status.json()["max_order_value_inr"], 0)
+            self.assertFalse(status.json()["live_orders_enabled"])
+
+            replay = client.get(
+                "/api/v1/brokers/upstox/callback",
+                params={"code": "replayed-code", "state": state},
+                follow_redirects=False,
+            )
+            self.assertEqual(replay.status_code, 303)
+            self.assertIn("upstox=failed", replay.headers["location"])
+
+            disconnected = client.delete(
+                "/api/v1/brokers/upstox/disconnect",
+                headers=self.origin,
+            )
+            self.assertEqual(disconnected.status_code, 200, disconnected.text)
+            self.assertFalse(client.get("/api/v1/brokers/upstox/status").json()["connected"])
+
+    def test_upstox_routes_require_an_authenticated_account(self):
+        client = TestClient(main.app, base_url="http://localhost")
+        with patch.object(main, "PUBLIC_DEMO_MODE", True):
+            self.assertEqual(client.get("/api/v1/brokers/upstox/status").status_code, 401)
+            self.assertEqual(
+                client.post(
+                    "/api/v1/brokers/upstox/connect",
+                    headers=self.origin,
+                ).status_code,
+                401,
+            )
+
+    def test_upstox_rejects_non_https_public_callback_urls(self):
+        client = self.create_verified_user(
+            TestClient(main.app, base_url="http://localhost"),
+            "upstox-config-" + os.urandom(4).hex() + "@example.test",
+        )
+        env = {
+            "UPSTOX_CLIENT_ID": "test-client",
+            "UPSTOX_CLIENT_SECRET": "test-client-secret",
+            "UPSTOX_REDIRECT_URI": "http://broker.example/api/v1/brokers/upstox/callback",
+            "BROKER_TOKEN_ENCRYPTION_KEY": main.Fernet.generate_key().decode("ascii"),
+        }
+        with patch.dict(os.environ, env):
+            response = client.post(
+                "/api/v1/brokers/upstox/connect",
+                headers=self.origin,
+            )
+        self.assertEqual(response.status_code, 503)
+        conn = main.get_db()
+        try:
+            pending_states = conn.execute(
+                "SELECT COUNT(*) FROM auth_tokens WHERE purpose = 'upstox_oauth'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(pending_states, 0)
 
     def test_unscoped_expenses_and_budgets_stay_blocked(self):
         response = self.client.get("/api/v1/expenses")

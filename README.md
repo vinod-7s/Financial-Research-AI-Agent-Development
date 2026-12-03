@@ -73,10 +73,10 @@ existing Railway configuration can be used to deploy it.
 
 The API defaults to `PUBLIC_DEMO_MODE=true`. Market research and calculators
 remain public; portfolio, watchlist, expense, and budget data stay in the
-visitor's browser and do not sync across devices. The broker page lists the
-current provider catalog, but it does not accept credentials or place orders.
-Each broker requires its own secure integration and sandbox testing before live
-trading can be enabled. Market quotes refresh in the app every five minutes
+visitor's browser and do not sync across devices. The broker page offers secure
+Upstox account authorization, but does not place orders. The other providers
+remain informational until their secure integrations and sandbox testing are
+complete. Market quotes refresh in the app every five minutes
 and may be delayed by the upstream data provider; they are not tick-by-tick
 real-time.
 
@@ -99,3 +99,17 @@ then run a single API instance; do not enable live trading on ephemeral or
 horizontally scaled SQLite storage. `PUBLIC_DEMO_MODE=true` continues to block the shared
 personal-data and broker endpoints. Never send broker passwords or API keys to
 the AI assistant.
+
+The first broker adapter is Upstox OAuth. Configure `UPSTOX_CLIENT_ID`,
+`UPSTOX_CLIENT_SECRET`, and `UPSTOX_REDIRECT_URI` on the API server; register
+the exact callback URL
+`https://<your-api-domain>/api/v1/brokers/upstox/callback` in the Upstox
+Developer App. Generate a Fernet key locally and set it as
+`BROKER_TOKEN_ENCRYPTION_KEY` to encrypt broker tokens at rest. The Upstox
+access token expires at 3:30 AM India time, so users must reconnect after
+expiry. `UPSTOX_MAX_ORDER_VALUE_INR=0` keeps order placement disabled. The
+current milestone connects Upstox accounts only; it does not place live orders.
+
+Official references: [Upstox OAuth authentication](https://upstox.com/developer/api-documentation/authentication/),
+[sandbox APIs](https://upstox.com/developer/api-documentation/sandbox/), and
+[Place Order V3](https://upstox.com/developer/api-documentation/v3/place-order/).
